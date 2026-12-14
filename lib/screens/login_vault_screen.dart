@@ -7,6 +7,7 @@ import '../widgets/network_banner.dart';
 import '../services/mfiles_service.dart';
 
 import '../models/vault.dart';
+import '../widgets/sheet_kit.dart';
 
 class LoginVaultScreen extends StatefulWidget {
   const LoginVaultScreen({super.key});
@@ -21,7 +22,7 @@ class _LoginVaultScreenState extends State<LoginVaultScreen>
   final TextEditingController _passwordController = TextEditingController();
 
   bool _loading = false;
-  bool _proceedLoading = false;
+  bool  _proceedLoading = false;
   bool _showPassword = false;
   bool _showingVaults = false;
   List<Vault> _vaults = [];
@@ -182,7 +183,7 @@ class _LoginVaultScreenState extends State<LoginVaultScreen>
     setState(() => _loading = false);
   }
 
-  //
+  // ── VAULT SELECTOR ──
   Widget _buildVaultSelector() {
     final hasSelection = _selectedVault != null;
     return InkWell(
@@ -216,6 +217,41 @@ class _LoginVaultScreenState extends State<LoginVaultScreen>
           ],
         ),
       ),
+    );
+  }
+
+  // ── PROCEED BUTTON ──
+  Widget _buildProceedButton() {
+    final tones = SheetTones.of(context);
+    return ElevatedButton(
+      onPressed:
+          (_selectedVault == null || _proceedLoading) ? null : _proceedToVault,
+      style: ElevatedButton.styleFrom(
+        backgroundColor: tones.actionFill,
+        foregroundColor: Colors.white,
+        // While loading, stay solid blue (don't flip to the "disabled" look).
+        disabledBackgroundColor:
+            _proceedLoading ? tones.actionFill : tones.disabledFill,
+        disabledForegroundColor:
+            _proceedLoading ? Colors.white : tones.disabledText,
+        elevation: 0,
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      child:
+          _proceedLoading
+              ? const SizedBox(
+                height: 20,
+                width: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                ),
+              )
+              : const Text(
+                'Proceed to repository',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
     );
   }
 
@@ -521,71 +557,48 @@ class _LoginVaultScreenState extends State<LoginVaultScreen>
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.stretch,
                                   children: [
-                                    Row(
-                                      children: [
-                                        Container(
-                                          padding: const EdgeInsets.all(8),
-                                          decoration: BoxDecoration(
-                                            color: context.colors.brandTint,
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                          child: Icon(Icons.storage, color: context.colors.brand, size: 20),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Text(
-                                          'Select Repository',
-                                          style: TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.bold,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      ],
+                                    Builder(
+                                      builder: (ctx) {
+                                        final tones = SheetTones.of(ctx);
+                                        return Row(
+                                          children: [
+                                            Container(
+                                              width: 32,
+                                              height: 32,
+                                              decoration: BoxDecoration(
+                                                color: tones.vaultTile,
+                                                borderRadius:
+                                                    BorderRadius.circular(9),
+                                              ),
+                                              child: Icon(
+                                                Icons.storage_rounded,
+                                                color: tones.vaultIcon,
+                                                size: 17,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Text(
+                                              'Select repository',
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w600,
+                                                color:
+                                                    ctx.colors.textPrimary,
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
                                     ),
-                                    const SizedBox(height: 16),
+                                    const SizedBox(height: 12),
 
                                     // ── VAULT SELECTOR DROPDOWN ──
                                     _buildVaultSelector(),
 
                                     const SizedBox(height: 16),
-                                    ElevatedButton(
-                                      onPressed: (_selectedVault == null ||
-                                              _proceedLoading)
-                                          ? null
-                                          : _proceedToVault,
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: context.colors.brand,
-                                        foregroundColor: Colors.white,
-                                        padding: const EdgeInsets.symmetric(
-                                            vertical: 16),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius:
-                                              BorderRadius.circular(12),
-                                        ),
-                                        elevation: 2,
-                                        disabledBackgroundColor:
-                                            context.colors.surfaceSunken,
-                                        disabledForegroundColor: context.colors.textTertiary,
-                                      ),
-                                      child: _proceedLoading
-                                          ? const SizedBox(
-                                              height: 20,
-                                              width: 20,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2.5,
-                                                valueColor:
-                                                    AlwaysStoppedAnimation<
-                                                        Color>(_accentBlue),
-                                              ),
-                                            )
-                                          : const Text(
-                                              'Proceed to repository',
-                                              style: TextStyle(
-                                                fontSize: 16,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                    ),
+
+                                    _buildProceedButton(),
+
                                     const SizedBox(height: 12),
                                     TextButton.icon(
                                       onPressed: _logout,
@@ -951,152 +964,228 @@ class _VaultPickerSheet extends StatelessWidget {
       minChildSize: 0.3,
       maxChildSize: 0.85,
       expand: false,
-      builder: (context, scrollController) {
-        return Container(
-          decoration: BoxDecoration(
-            color: context.colors.surfaceElevated,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: Column(
-            children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: context.colors.inputBorder,
-                  borderRadius: BorderRadius.circular(2),
+      builder: (sheetContext, scrollController) {
+        final c = sheetContext.colors;
+        final tones = SheetTones.of(sheetContext);
+        final bottomInset = MediaQuery.of(sheetContext).padding.bottom;
+
+        return ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          child: Container(
+            color: c.surfaceElevated,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Hairline highlight on the top edge (tonal elevation)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 1,
+                  child: ColoredBox(color: tones.topEdge),
                 ),
-              ),
-              const SizedBox(height: 14),
-              // Header, matching home screen's vault switcher
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.symmetric(horizontal: 20),
-                padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
-                decoration: BoxDecoration(
-                  color: AppColors.primary,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Row(
+                Column(
                   children: [
+                    const SizedBox(height: 10),
+                    // Handle bar
                     Container(
-                      padding: const EdgeInsets.all(8),
+                      width: 36,
+                      height: 5,
                       decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.15),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(
-                        Icons.storage_rounded,
-                        color: Colors.white,
-                        size: 20,
+                        color: tones.handle,
+                        borderRadius: BorderRadius.circular(3),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
+                    const SizedBox(height: 16),
+
+                    // ── Blue banner (same as the in-app switcher) ──
+                    // Text on the banner is always white: the banner is blue
+                    // in both modes, so theme text colours don't belong here.
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.symmetric(horizontal: 16),
+                      padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                           Text(
-                            'Select Repository',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: context.colors.brand,
+                          Container(
+                            width: 48,
+                            height: 48,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.35),
+                                width: 1.5,
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.storage_rounded,
+                              color: Colors.white,
+                              size: 22,
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          const Text(
-                            'Choose a vault to work in',
-                            style: TextStyle(fontSize: 12, color: Colors.white70),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(top: 5),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Select repository',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                  SizedBox(height: 2),
+                                  Text(
+                                    "Choose where you'd like to work",
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          CircleIconButton(
+                            tooltip: 'Close',
+                            onTap: () => Navigator.pop(sheetContext),
+                            child: const Icon(
+                              Icons.close_rounded,
+                              size: 16,
+                              color: Colors.white,
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white70),
-                      onPressed: () => Navigator.pop(context),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: vaults.isEmpty
-                    ? Center(
-                        child: Text(
-                          'No repositories available',
-                          style: TextStyle(color: context.colors.textSecondary, fontSize: 13),
-                        ),
-                      )
-                    : ListView.separated(
-                        controller: scrollController,
-                        padding: const EdgeInsets.symmetric(horizontal: 20),
-                        itemCount: vaults.length,
-                        separatorBuilder: (_, __) =>
-                            Divider(height: 1, color: context.colors.divider),
-                        itemBuilder: (context, index) {
-                          final v = vaults[index];
-                          final isSelected = v.guid == selected?.guid;
-                          return InkWell(
-                            onTap: () => onSelected(v),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 13),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    width: 8,
-                                    height: 8,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: isSelected
-                                          ? AppColors.primary
-                                          : context.colors.textTertiary,
-                                    ),
+
+                    const SizedBox(height: 14),
+
+                    // ── Repository list ──
+                    Expanded(
+                      child:
+                          vaults.isEmpty
+                              ? Center(
+                                child: Text(
+                                  'No repositories available',
+                                  style: TextStyle(
+                                    color: c.textSecondary,
+                                    fontSize: 13,
                                   ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Text(
-                                      v.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 14.5,
-                                        fontWeight: isSelected
-                                            ? FontWeight.w700
-                                            : FontWeight.w400,
-                                        color: isSelected
-                                            ? AppColors.primary
-                                            : context.colors.textPrimary,
+                                ),
+                              )
+                              : ListView(
+                                controller: scrollController,
+                                padding: EdgeInsets.fromLTRB(
+                                  16,
+                                  0,
+                                  16,
+                                  bottomInset + 16,
+                                ),
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: Material(
+                                      color: tones.group,
+                                      child: Column(
+                                        children: [
+                                          for (
+                                            var i = 0;
+                                            i < vaults.length;
+                                            i++
+                                          ) ...[
+                                            if (i > 0)
+                                              Padding(
+                                                padding: const EdgeInsets.only(
+                                                  left: 60,
+                                                ),
+                                                child: Divider(
+                                                  height: 1,
+                                                  thickness: 1,
+                                                  color: tones.hairline,
+                                                ),
+                                              ),
+                                            _buildRow(
+                                              vault: vaults[i],
+                                              isSelected:
+                                                  vaults[i].guid ==
+                                                  selected?.guid,
+                                              tones: tones,
+                                              textPrimary: c.textPrimary,
+                                              textSecondary: c.textSecondary,
+                                              textTertiary: c.textTertiary,
+                                            ),
+                                          ],
+                                        ],
                                       ),
                                     ),
                                   ),
-                                  if (isSelected)
-                                    const Icon(
-                                      Icons.check_rounded,
-                                      size: 18,
-                                      color: AppColors.primary,
-                                    )
-                                  else
-                                    Icon(
-                                      Icons.chevron_right_rounded,
-                                      size: 18,
-                                      color: context.colors.textTertiary,
-                                    ),
                                 ],
                               ),
-                            ),
-                          );
-                        },
-                      ),
-              ),
-              const SizedBox(height: 8),
-            ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         );
       },
+    );
+  }
+
+  /// Unlike the in-app switcher, the selected row stays tappable here
+  /// (you may want to change your mind before proceeding).
+  Widget _buildRow({
+    required Vault vault,
+    required bool isSelected,
+    required SheetTones tones,
+    required Color textPrimary,
+    required Color textSecondary,
+    required Color textTertiary,
+  }) {
+    if (isSelected) {
+      return SheetRow(
+        icon: Icons.storage_rounded,
+        iconColor: tones.vaultIcon,
+        tileColor: tones.vaultTile,
+        title: vault.name,
+        titleColor: textPrimary,
+        titleWeight: FontWeight.w600,
+        trailing: Container(
+          width: 22,
+          height: 22,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: tones.actionFill,
+          ),
+          child: const Icon(Icons.check_rounded, size: 14, color: Colors.white),
+        ),
+        onTap: () => onSelected(vault),
+      );
+    }
+    return SheetRow(
+      icon: Icons.storage_rounded,
+      iconColor: textSecondary,
+      tileColor: tones.tile,
+      title: vault.name,
+      titleColor: textPrimary,
+      trailing: Icon(
+        Icons.chevron_right_rounded,
+        size: 20,
+        color: textTertiary,
+      ),
+      onTap: () => onSelected(vault),
     );
   }
 }

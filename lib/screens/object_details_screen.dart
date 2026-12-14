@@ -3,6 +3,7 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:mfiles_app/models/object_class.dart';
 import 'package:mfiles_app/models/user_permissions.dart';
 import 'package:mfiles_app/screens/dynamic_form_screen.dart';
 import 'package:mfiles_app/utils/error_messages.dart';
@@ -24,7 +25,7 @@ import 'package:mfiles_app/widgets/checkout_badge.dart';
 import 'package:mfiles_app/utils/delete_object_helper.dart';
 import 'package:mfiles_app/widgets/batch_actions_menu.dart';
 import 'package:mfiles_app/utils/snackbar_helper.dart';
-import 'package:flutter/services.dart';
+import '../widgets/grouped_picker_sheet.dart';
 
 class ObjectDetailsScreen extends StatefulWidget {
   final ViewObject obj;
@@ -52,6 +53,12 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
   late Future<WorkflowInfo?> _workflowFuture;
   int? _selectedNextStateId;
   bool _changingWorkflow = false;
+
+  //
+  bool _changingClass = false;
+
+  // Props that belong to the workflow card (state, assignee, etc.) — we hide these from the metadata list.
+  final Set<int> _workflowPropIds = {20, 21, 23, 25, 38, 81, 97};
 
   late Future<List<WorkflowOption>> _workflowsFuture;
   int? _selectedWorkflowId;
@@ -142,6 +149,44 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
     return _buildWorkflowCardWithState(info);
   }
 
+  /// True when a raw property map (from `fetchObjectViewProps`) holds a
+  /// usable, non-empty value. Handles text, numbers, booleans, lookups,
+  /// multi-lookups, and lists.
+  bool _rawPropHasValue(Map<String, dynamic> m) {
+    dynamic v = m['value'] ?? m['typedValue'] ?? m['displayValue'];
+
+    // Some payloads nest the value under typedValue.
+    if (v == null) {
+      final typed = m['typedValue'];
+      if (typed is Map) v = typed['value'] ?? typed['displayValue'];
+    }
+    if (v == null) return false;
+
+    if (v is String) return v.trim().isNotEmpty;
+    if (v is num || v is bool) return true;
+
+    if (v is List) {
+      return v.any((e) {
+        if (e == null) return false;
+        if (e is String) return e.trim().isNotEmpty;
+        if (e is num || e is bool) return true;
+        if (e is Map) {
+          final id = e['id'] ?? e['itemId'] ?? e['value'];
+          return id != null;
+        }
+        return e.toString().trim().isNotEmpty;
+      });
+    }
+
+    if (v is Map) {
+      final id = v['id'] ?? v['itemId'] ?? v['value'];
+      if (id != null) return true;
+      return v.isNotEmpty;
+    }
+
+    return v.toString().trim().isNotEmpty;
+  }
+
   // ── Derive initials from a name string for comments ──────────
   String _initialsFor(String name) {
     final trimmed = name.trim();
@@ -156,7 +201,6 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
       widget.obj.classId == -100 ||
       widget.obj.classTypeName.trim().toLowerCase() == 'assignment';
 
-  //
   // State field
   List<_PropVm> _currentProps = [];
 
@@ -696,18 +740,18 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) => _PermissionsSheet(
-        title: _title.isEmpty ? widget.obj.title : _title,
-        objectTypeName: widget.obj.objectTypeName,
-        className: widget.obj.classTypeName,
-        myPermission: widget.obj.userPermission,
-        allEntries: widget.obj.permissionEntries, // Requires Step 2
-        currentUserId: svc.mfilesUserId,
-        myFullName: svc.fullname ?? svc.username,
-      ),
+      builder:
+          (_) => _PermissionsSheet(
+            title: _title.isEmpty ? widget.obj.title : _title,
+            objectTypeName: widget.obj.objectTypeName,
+            className: widget.obj.classTypeName,
+            myPermission: widget.obj.userPermission,
+            allEntries: widget.obj.permissionEntries, // Requires Step 2
+            currentUserId: svc.mfilesUserId,
+            myFullName: svc.fullname ?? svc.username,
+          ),
     );
   }
-
 
   // ─────────────────────────────────────────────────────────────────────────
   // e-SIGN ─ SEND FOR SIGNING DIALOG
@@ -920,11 +964,7 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
   // ─────────────────────────────────────────────────────────────────────────
   // WORKFLOW CARD HELPERS
   // ─────────────────────────────────────────────────────────────────────────
-  Widget _descriptionBox({
-    required String desc, 
-    required bool isAssignedToMe
-    }) {
-
+  Widget _descriptionBox({required String desc, required bool isAssignedToMe}) {
     final c = context.colors;
 
     if (isAssignedToMe) {
@@ -937,18 +977,12 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
             decoration: BoxDecoration(
               color: c.warningSurface,
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: c.warningBorder,
-              ),
+              border: Border.all(color: c.warningBorder),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  Icons.person_pin_outlined,
-                  size: 11,
-                  color: c.warningText,
-                ),
+                Icon(Icons.person_pin_outlined, size: 11, color: c.warningText),
                 const SizedBox(width: 4),
                 Text(
                   'Assigned to you',
@@ -968,9 +1002,7 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
             decoration: BoxDecoration(
               color: c.warningSurface,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: c.warningBorder.withOpacity(0.5),
-              ),
+              border: Border.all(color: c.warningBorder.withOpacity(0.5)),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1268,7 +1300,11 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
           final isMe = uid == currentUserId;
           final isApproved = _approvedUserIds.contains(uid);
           final isBusy = _approvingUserIds.contains(uid);
-          final isBusyGlobal = _saving || _downloading || _completingAssignment;
+          final isBusyGlobal =
+              _saving ||
+              _downloading ||
+              _completingAssignment ||
+              _changingClass;
 
           final rawLabel = labels[uid] ?? 'User $uid';
           final nameParts =
@@ -1288,7 +1324,7 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                   isApproved
                       ? context.colors.successSurface
                       : isMe
-                        ? context.colors.brandTint
+                      ? context.colors.brandTint
                       : context.colors.surfaceSunken,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
@@ -1306,7 +1342,10 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                   width: 32,
                   height: 32,
                   decoration: BoxDecoration(
-                    color: isMe ? context.colors.brand : context.colors.surfaceSunken,
+                    color:
+                        isMe
+                            ? context.colors.brand
+                            : context.colors.surfaceSunken,
                     shape: BoxShape.circle,
                   ),
                   child: Center(
@@ -1315,7 +1354,8 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        color: isMe ? Colors.white : context.colors.textSecondary,
+                        color:
+                            isMe ? Colors.white : context.colors.textSecondary,
                       ),
                     ),
                   ),
@@ -1415,7 +1455,9 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                         height: 28,
                         decoration: BoxDecoration(
                           color:
-                              isApproved ? context.colors.successText : context.colors.surfaceElevated,
+                              isApproved
+                                  ? context.colors.successText
+                                  : context.colors.surfaceElevated,
                           shape: BoxShape.circle,
                           border: Border.all(
                             color:
@@ -1431,7 +1473,7 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                                   ? [
                                     BoxShadow(
                                       color: context.colors.brand.withOpacity(
-                                        0.2
+                                        0.2,
                                       ),
                                       blurRadius: 6,
                                       offset: const Offset(0, 2),
@@ -1468,7 +1510,11 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
 
   Widget _assignWorkflowCard() {
     final canInteract =
-        !_assigningWorkflow && !_saving && !_downloading && !_changingWorkflow;
+        !_assigningWorkflow &&
+        !_saving &&
+        !_downloading &&
+        !_changingWorkflow &&
+        !_changingClass;
 
     return Container(
       decoration: BoxDecoration(
@@ -1562,7 +1608,9 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                         decoration: BoxDecoration(
                           color: context.colors.warningSurface,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: context.colors.warningBorder),
+                          border: Border.all(
+                            color: context.colors.warningBorder,
+                          ),
                         ),
                         child: Row(
                           children: [
@@ -1667,7 +1715,10 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
                               ),
-                              color: context.colors.surfaceElevated, // Light blue background from screenshot
+                              color:
+                                  context
+                                      .colors
+                                      .surfaceElevated, // Light blue background from screenshot
                               elevation: 8,
                               constraints: const BoxConstraints(
                                 maxHeight: 345,
@@ -1774,7 +1825,7 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                                     color: context.colors.brand,
                                   ),
                                   const SizedBox(width: 6),
-                                   Text(
+                                  Text(
                                     'STATE',
                                     style: TextStyle(
                                       fontSize: 11,
@@ -1821,7 +1872,9 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                                             decoration: BoxDecoration(
                                               color:
                                                   isSelected
-                                                      ? context.colors.brandTintStrong
+                                                      ? context
+                                                          .colors
+                                                          .brandTintStrong
                                                       : Colors.transparent,
                                               borderRadius:
                                                   BorderRadius.circular(6),
@@ -1837,7 +1890,9 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                                                 color:
                                                     isSelected
                                                         ? context.colors.brand
-                                                        : context.colors.textPrimary,
+                                                        : context
+                                                            .colors
+                                                            .textPrimary,
                                               ),
                                             ),
                                           ),
@@ -1970,8 +2025,10 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: context.colors.brand,
                                   foregroundColor: Colors.white,
-                                  disabledBackgroundColor: context.colors.surfaceSunken,
-                                  disabledForegroundColor: context.colors.textTertiary,
+                                  disabledBackgroundColor:
+                                      context.colors.surfaceSunken,
+                                  disabledForegroundColor:
+                                      context.colors.textTertiary,
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(10),
                                   ),
@@ -2056,6 +2113,360 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
     }
   }
 
+  /// ────────────────────────── CHANGE CLASS ─────────────────────────────────
+  Future<void> _openClassPicker(ViewObject obj) async {
+    final svc = context.read<MFilesService>();
+    setState(() => _changingClass = true);
+
+    try {
+      // Reusing the same fetch mechanism as DynamicFormScreen
+      await svc.fetchObjectClasses(obj.objectTypeId);
+
+      if (!mounted) return;
+
+      final typeId = obj.objectTypeId;
+      final flat =
+          svc.objectClasses.where((c) => c.objectTypeId == typeId).toList();
+
+      // Filter out the CURRENT class from all available options
+      final options = flat.where((c) => c.id != obj.classId).toList();
+
+      if (options.isEmpty) {
+        SnackbarHelper.showWarning(context, 'No other classes available.');
+        return;
+      }
+
+      final ungroupedRaw = svc.getUngroupedClassesForType(typeId);
+      final groupedRaw = svc.getClassGroupsForType(typeId);
+
+      // Filter the current class out of ungrouped and grouped lists
+      final ungrouped = ungroupedRaw.where((c) => c.id != obj.classId).toList();
+
+      final grouped =
+          groupedRaw
+              .map((g) {
+                final filteredMembers =
+                    g.members.where((c) => c.id != obj.classId).toList();
+                return (group: g, members: filteredMembers);
+              })
+              .where((x) => x.members.isNotEmpty)
+              .toList();
+
+      final picked = await showGroupedPickerSheet<ObjectClass>(
+        context,
+        title: 'Select New Class',
+        headerIcon: Icons.category_outlined,
+        selected: null, // No current selection since we are changing it
+        isSame: (a, b) => a.id == b.id,
+        labelOf: (c) => c.displayName,
+        groups:
+            (ungrouped.isEmpty && grouped.isEmpty)
+                ? [PickerGroup(items: options)] // defensive fallback
+                : [
+                  if (ungrouped.isNotEmpty)
+                    PickerGroup(
+                      title: grouped.isEmpty ? null : 'General',
+                      icon: Icons.folder_open_rounded,
+                      items: ungrouped,
+                      initiallyOpen: true,
+                    ),
+                  for (final g in grouped)
+                    PickerGroup(
+                      title: g.group.classGroupName,
+                      items: g.members,
+                    ),
+                ],
+      );
+
+      if (picked == null || !mounted) return;
+
+      final proceed = await _confirmClassChange(
+        oldClass: obj.classTypeName,
+        newClass: picked.displayName,
+      );
+      if (proceed != true || !mounted) return;
+
+      await _routeToClassChangeForm(obj, picked);
+    } finally {
+      if (mounted) setState(() => _changingClass = false);
+    }
+  }
+
+  /// ────────────────────────── CONFIRM CLASS CHANGE ─────────────────────────
+  Future<bool?> _confirmClassChange({
+    required String oldClass,
+    required String newClass,
+  }) {
+    final c = context.colors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    // Deep brand blue that keeps white text readable in both modes.
+    // In light mode this is your existing AppColors.primary look.
+    final headerColor = isDark ? const Color(0xFF1E3A8A) : c.brand;
+
+    return showDialog<bool>(
+      context: context,
+      builder:
+          (ctx) => Dialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: isDark ? BorderSide(color: c.border) : BorderSide.none,
+            ),
+            backgroundColor: c.surfaceElevated,
+            surfaceTintColor: Colors.transparent,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 24,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // ── Header ──
+                Container(
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+                  color: headerColor,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.warning_rounded,
+                            color: Color(0xFFFFC107),
+                            size: 22,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Change class to "$newClass"?',
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Reclassifying from "$oldClass"',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.white70,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // ── Body ──
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Please review the following before proceeding:',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.4,
+                          color: c.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      _bullet('File and version history are preserved.'),
+                      _bullet(
+                        'Properties unique to "$oldClass" will be cleared.',
+                      ),
+                      _bullet('New required fields must be completed.'),
+                      _bullet('The current workflow may be detached.'),
+                    ],
+                  ),
+                ),
+
+                // ── Footer ──
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: c.textPrimary,
+                            side: BorderSide(color: c.border),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                          ),
+                          child: const Text(
+                            'Cancel',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            // Same deep blue as the header so the dialog feels cohesive
+                            backgroundColor: headerColor,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                          ),
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: const Text(
+                            'Continue',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+    );
+  }
+
+  // ── Updated Bullet Widget with Color Parameters ─────────────────
+  Widget _bullet(
+    String text, {
+    IconData icon = Icons.info_outline_rounded,
+    Color? iconColor,
+    Color? bgColor,
+  }) {
+    final c = context.colors;
+    final fg = iconColor ?? c.brand;
+    final bg = bgColor ?? c.brand.withOpacity(0.18);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 22,
+            height: 22,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: bg),
+            child: Icon(icon, size: 14, color: fg),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                text,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: c.textPrimary,
+                  height: 1.4,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _routeToClassChangeForm(
+    ViewObject obj,
+    ObjectClass target,
+  ) async {
+    final svc = context.read<MFilesService>();
+    final objectType =
+        svc.objectTypes.where((t) => t.id == obj.objectTypeId).firstOrNull;
+    if (objectType == null) return;
+
+    // Pre-fetch the source props so the form can map them to the new class
+    // instantly (and so we can pick the non-empty ones to carry over).
+    final displayIdInt = int.tryParse(obj.displayId) ?? obj.id;
+    List<Map<String, dynamic>>? srcProps;
+    try {
+      srcProps = await svc.fetchObjectViewProps(
+        objectId: displayIdInt,
+        objectTypeId: obj.objectTypeId,
+      );
+    } catch (_) {}
+
+    if (!mounted) return;
+
+    // ── NEW: carry over only the source props that actually hold a value,
+    //    skipping the object name, the class property, and the workflow /
+    //    assignment system properties.
+    final carryOverProps =
+        (srcProps ?? []).where((m) {
+          final id =
+              (m['id'] as num?)?.toInt() ??
+              (m['propId'] as num?)?.toInt() ??
+              (m['propertyId'] as num?)?.toInt();
+          if (id != null && (_excludeMetaPropIds.contains(id) || id == 0)) {
+            return false;
+          }
+          return _rawPropHasValue(m);
+        }).toList();
+
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder:
+            (_) => DynamicFormScreen(
+              objectType: objectType,
+              classChangeFrom: obj,
+              classChangeTo: target,
+              classChangeFromProps: srcProps,
+              // NEW: non-empty source props to append after the new class fields.
+              classChangeCarryOverProps: carryOverProps,
+            ),
+      ),
+    );
+
+    if (!mounted) return;
+    if (changed == true) {
+      // Force the local UI to display the NEW class name immediately
+      widget.obj.classTypeName = target.displayName;
+      await _refreshAll();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Row(
+              children: [
+                Icon(Icons.check_circle, color: Colors.white, size: 18),
+                SizedBox(width: 8),
+                Text('Class changed successfully'),
+              ],
+            ),
+            backgroundColor: context.colors.successText,
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 5),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _confirmAndDelete() async {
     await showLongPressDeleteSheet(
       context,
@@ -2082,7 +2493,10 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
             ),
             content: Text(
               'Mark this assignment as complete?\nThis cannot be undone.',
-              style: TextStyle(color: context.colors.textSecondary, fontSize: 14),
+              style: TextStyle(
+                color: context.colors.textSecondary,
+                fontSize: 14,
+              ),
             ),
             actions: [
               TextButton(
@@ -2203,10 +2617,10 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
           (ctx, child) => Theme(
             data: Theme.of(ctx).copyWith(
               colorScheme: ColorScheme.fromSeed(
-              seedColor: context.colors.brand,
-              brightness: Theme.of(ctx).brightness,
+                seedColor: context.colors.brand,
+                brightness: Theme.of(ctx).brightness,
+              ),
             ),
-          ),
             child: child!,
           ),
     );
@@ -2283,7 +2697,11 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
           Consumer<MFilesService>(
             builder: (context, svc, _) {
               final isCheckedOut = svc.isCheckedOutLocally(widget.obj.id);
-              final busy = _saving || _downloading || _changingWorkflow;
+              final busy =
+                  _saving ||
+                  _downloading ||
+                  _changingWorkflow ||
+                  _changingClass;
               return IconButton(
                 tooltip: isCheckedOut ? 'Check In' : 'Check Out',
                 onPressed:
@@ -2622,11 +3040,7 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
             ),
             child: Row(
               children: [
-                Icon(
-                  Icons.draw_rounded,
-                  size: 16,
-                  color: context.colors.brand,
-                ),
+                Icon(Icons.draw_rounded, size: 16, color: context.colors.brand),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
@@ -2670,12 +3084,19 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.info_outline, size: 13, color: context.colors.textTertiary),
+            Icon(
+              Icons.info_outline,
+              size: 13,
+              color: context.colors.textTertiary,
+            ),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
                 'Optionally sign or send "$fileName" for signing.',
-                style: TextStyle(fontSize: 12, color: context.colors.textSecondary),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.colors.textSecondary,
+                ),
               ),
             ),
           ],
@@ -2759,7 +3180,10 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
             Expanded(
               child: Text(
                 'Convert this file to PDF to enable e-signing.',
-                style: TextStyle(fontSize: 12, color: context.colors.textSecondary),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.colors.textSecondary,
+                ),
               ),
             ),
           ],
@@ -2800,7 +3224,8 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
         info.nextStates.isNotEmpty &&
         !_changingWorkflow &&
         !_saving &&
-        !_downloading;
+        !_downloading &&
+        !_changingClass;
     final hasDesc = info.assignmentDesc.trim().isNotEmpty;
     final isAssignedToMe = info.isAssignedToMe;
 
@@ -2976,7 +3401,9 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                           decoration: BoxDecoration(
                             color: context.colors.inputFill,
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: context.colors.inputBorder),
+                            border: Border.all(
+                              color: context.colors.inputBorder,
+                            ),
                           ),
                           child: DropdownButtonHideUnderline(
                             child: ButtonTheme(
@@ -3014,7 +3441,8 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                                               style: TextStyle(
                                                 fontSize: 13.5,
                                                 fontWeight: FontWeight.w500,
-                                                color: context.colors.textPrimary,
+                                                color:
+                                                    context.colors.textPrimary,
                                               ),
                                             ),
                                           ),
@@ -3084,8 +3512,10 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
                           style: ElevatedButton.styleFrom(
                             backgroundColor: context.colors.brand,
                             foregroundColor: Colors.white,
-                            disabledBackgroundColor: context.colors.brand.withOpacity(0.3),
-                            disabledForegroundColor: context.colors.textTertiary,
+                            disabledBackgroundColor: context.colors.brand
+                                .withOpacity(0.3),
+                            disabledForegroundColor:
+                                context.colors.textTertiary,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(10),
                             ),
@@ -3113,173 +3543,268 @@ class _ObjectDetailsScreenState extends State<ObjectDetailsScreen> {
   }
 
   Widget _headerCard(ViewObject obj, {ObjectFile? firstFile}) {
-return Consumer<MFilesService>(
-          builder: (context, svc, _) {
-            final c = context.colors;
-            final isMultiFileObj = svc.isMultiFile(
-              objectTypeId: obj.objectTypeId,
-              isSingleFile: obj.isSingleFile,
-            );
+    return Consumer<MFilesService>(
+      builder: (context, svc, _) {
+        final c = context.colors;
+        final isMultiFileObj = svc.isMultiFile(
+          objectTypeId: obj.objectTypeId,
+          isSingleFile: obj.isSingleFile,
+        );
 
-            return Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              decoration: BoxDecoration(
-                color: c.surfaceElevated,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: c.divider),
-              ),
-              child: Column(
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          decoration: BoxDecoration(
+            color: c.surfaceElevated,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.divider),
+          ),
+          child: Column(
+            children: [
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      (firstFile != null && !isMultiFileObj)
-                          ? CheckoutBadge(
-                              isCheckedOut:
-                                  svc.isCheckedOutLocally(obj.id) || obj.isCheckedOut,
-                              checkoutUserId:
-                                  svc.checkoutOwnerId(obj.id) ?? obj.checkoutUserId,
-                              child: FileTypeBadge(
-                                extension: firstFile.extension,
-                                size: 36,
-                              ),
-                            )
-                          : CheckoutBadge(
-                              isCheckedOut:
-                                  svc.isCheckedOutLocally(obj.id) || obj.isCheckedOut,
-                              checkoutUserId:
-                                  svc.checkoutOwnerId(obj.id) ?? obj.checkoutUserId,
-                              child: Container(
-                                width: 36,
-                                height: 36,
-                                decoration: BoxDecoration(
-                                  color: c.brandTint,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Center(
-                                  child: Icon(
-                                    isMultiFileObj
-                                        ? Icons.folder_copy_rounded
-                                        : svc.iconForViewObject(obj),
-                                    size: 20,
-                                    color: isMultiFileObj
-                                        ? const Color(0xFF4CAF50)
-                                        : c.brand,
-                                  ),
-                                ),
-                              ),
-                            ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          _title.isEmpty ? obj.title : _title,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            height: 1.3,
-                            color: c.textPrimary,
-                          ),
+                  (firstFile != null && !isMultiFileObj)
+                      ? CheckoutBadge(
+                        isCheckedOut:
+                            svc.isCheckedOutLocally(obj.id) || obj.isCheckedOut,
+                        checkoutUserId:
+                            svc.checkoutOwnerId(obj.id) ?? obj.checkoutUserId,
+                        child: FileTypeBadge(
+                          extension: firstFile.extension,
+                          size: 36,
                         ),
-                      ),
-                      Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(20),
-                          onTap: () => setState(
-                            () => _headerDetailsExpanded = !_headerDetailsExpanded,
+                      )
+                      : CheckoutBadge(
+                        isCheckedOut:
+                            svc.isCheckedOutLocally(obj.id) || obj.isCheckedOut,
+                        checkoutUserId:
+                            svc.checkoutOwnerId(obj.id) ?? obj.checkoutUserId,
+                        child: Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: c.brandTint,
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(4),
+                          child: Center(
                             child: Icon(
-                              _headerDetailsExpanded
-                                  ? Icons.keyboard_arrow_up
-                                  : Icons.keyboard_arrow_down,
-                              color: c.textSecondary,
+                              isMultiFileObj
+                                  ? Icons.folder_copy_rounded
+                                  : svc.iconForViewObject(obj),
+                              size: 20,
+                              color:
+                                  isMultiFileObj
+                                      ? const Color(0xFF4CAF50)
+                                      : c.brand,
                             ),
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Align(
-                    alignment: Alignment.centerLeft,
+                  const SizedBox(width: 10),
+                  Expanded(
                     child: Text(
-                      '${obj.classTypeName} • ID ${obj.displayId} • v${obj.versionId}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: c.textSecondary),
+                      _title.isEmpty ? obj.title : _title,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        height: 1.3,
+                        color: c.textPrimary,
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: GestureDetector(
-                      onTap: _showPermissionsSheet,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: c.brandTint,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: c.brand.withOpacity(0.25),
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap:
+                          () => setState(
+                            () =>
+                                _headerDetailsExpanded =
+                                    !_headerDetailsExpanded,
                           ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.lock_outline_rounded,
-                              size: 13,
-                              color: c.brand,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              'Permissions',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: c.brand,
-                              ),
-                            ),
-                          ],
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          _headerDetailsExpanded
+                              ? Icons.keyboard_arrow_up
+                              : Icons.keyboard_arrow_down,
+                          color: c.textSecondary,
                         ),
                       ),
                     ),
-                  ),
-                  AnimatedCrossFade(
-                    firstChild: const SizedBox.shrink(),
-                    secondChild: Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: Column(
-                        children: [
-                          _kv('Object ID', obj.id.toString()),
-                          _kv('Object Type', obj.objectTypeName),
-                          _kv('Class', obj.classTypeName),
-                          _kv('Version', obj.versionId.toString()),
-                          _kv('Created', _fmt(obj.createdUtc)),
-                          _kv('Last modified', _fmt(obj.lastModifiedUtc)),
-                        ],
-                      ),
-                    ),
-                    crossFadeState: _headerDetailsExpanded
-                        ? CrossFadeState.showSecond
-                        : CrossFadeState.showFirst,
-                    duration: const Duration(milliseconds: 180),
                   ),
                 ],
               ),
-            );
-          },
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '${obj.classTypeName} • ID ${obj.displayId} • v${obj.versionId}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: c.textSecondary),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: GestureDetector(
+                  onTap: _showPermissionsSheet,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.brandTint,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: c.brand.withOpacity(0.25)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.lock_outline_rounded,
+                          size: 13,
+                          color: c.brand,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Permissions',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: c.brand,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              AnimatedCrossFade(
+                firstChild: const SizedBox.shrink(),
+                secondChild: Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Column(
+                    children: [
+                      _kv('Object ID', obj.id.toString()),
+                      _kv('Object Type', obj.objectTypeName),
+                      _kv('Class', obj.classTypeName),
+                      _kv('Version', obj.versionId.toString()),
+                      _kv('Created', _fmt(obj.createdUtc)),
+                      _kv('Last modified', _fmt(obj.lastModifiedUtc)),
+                    ],
+                  ),
+                ),
+                crossFadeState:
+                    _headerDetailsExpanded
+                        ? CrossFadeState.showSecond
+                        : CrossFadeState.showFirst,
+                duration: const Duration(milliseconds: 180),
+              ),
+            ],
+          ),
         );
-      }
+      },
+    );
+  }
+
+  // ───────────────────────────────── CLASS ROW ────────────────────────────────────────
+  Widget _classRow(ViewObject obj) {
+    final c = context.colors;
+
+    // Same gating precedent as _propField's `busy`, plus the guards that
+    // matter for a class change: e-sign in flight or pending, workflow
+    // assign mid-flight, edit permission.
+    final hasPendingSigning = _sentSigneesByFile.values.any(
+      (s) => s.isNotEmpty,
+    );
+
+    final busy =
+        _saving ||
+        _downloading ||
+        _changingWorkflow ||
+        _assigningWorkflow ||
+        _changingClass ||
+        _eSigning;
+
+    final canChange =
+        !busy &&
+        !_isCheckedOut &&
+        !hasPendingSigning &&
+        (obj.userPermission?.editPermission ?? false);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // ── Label row + pencil (matches _readOnlyFieldWithPencil) ──────────
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Class',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: c.textSecondary,
+                ),
+              ),
+            ),
+            if (_changingClass)
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else if (canChange)
+              GestureDetector(
+                onTap: () => _openClassPicker(obj),
+                child: Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: c.brandTint,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(Icons.edit_outlined, size: 14, color: c.brand),
+                ),
+              )
+            else
+              Icon(Icons.lock_outline_rounded, size: 14, color: c.textTertiary),
+          ],
+        ),
+        const SizedBox(height: 8),
+
+        // ── Value tile (matches _readOnlyFieldWithPencil) ──────────────────
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          decoration: BoxDecoration(
+            color: c.surfaceSunken,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.border),
+          ),
+          child: Text(
+            obj.classTypeName,
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w500,
+              color: canChange ? c.textPrimary : c.textTertiary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   Widget _metadataCard(List<_PropVm> props) {
-    final hasMore = props.length > _metaPreviewCount;
+    // Filter out workflow properties so they don't duplicate the Workflow card
     final visibleProps =
-        _metadataExpanded ? props : props.take(_metaPreviewCount).toList();
+        props.where((p) => !_workflowPropIds.contains(p.id)).toList();
+    final hasMore = visibleProps.length > _metaPreviewCount;
+    final shownProps =
+        _metadataExpanded
+            ? visibleProps
+            : visibleProps.take(_metaPreviewCount).toList();
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -3294,11 +3819,7 @@ return Consumer<MFilesService>(
           // ── Header ────────────────────────────────────────────────────────
           Row(
             children: [
-              Icon(
-                Icons.tune_rounded,
-                size: 15,
-                color: context.colors.brand,
-              ),
+              Icon(Icons.tune_rounded, size: 15, color: context.colors.brand),
               const SizedBox(width: 6),
               const Text(
                 'Metadata',
@@ -3324,13 +3845,27 @@ return Consumer<MFilesService>(
           ),
           const SizedBox(height: 10),
 
+          // ── NEW: Class Row ──────────────────────────────────────────
+          _classRow(widget.obj),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Divider(
+              height: 1,
+              thickness: 1.5,
+              color: context.colors.divider,
+            ),
+          ),
+
           // ── Fields (animated expand/collapse) ─────────────────────────────
-          if (visibleProps.isEmpty)
+          if (shownProps.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
                 'No metadata fields to display',
-                style: TextStyle(fontSize: 13, color: context.colors.textTertiary),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: context.colors.textTertiary,
+                ),
               ),
             )
           else
@@ -3339,10 +3874,10 @@ return Consumer<MFilesService>(
               curve: Curves.easeInOut,
               alignment: Alignment.topCenter,
               child: Column(
-                children: List.generate(visibleProps.length * 2 - 1, (index) {
+                children: List.generate(shownProps.length * 2 - 1, (index) {
                   if (index.isOdd) {
                     return Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
+                      padding: const EdgeInsets.symmetric(vertical: 10),
                       child: Divider(
                         height: 1,
                         thickness: 1.5,
@@ -3350,7 +3885,7 @@ return Consumer<MFilesService>(
                       ),
                     );
                   }
-                  return _propField(visibleProps[index ~/ 2]);
+                  return _propField(shownProps[index ~/ 2]);
                 }),
               ),
             ),
@@ -3383,7 +3918,7 @@ return Consumer<MFilesService>(
                       Text(
                         _metadataExpanded
                             ? 'Show less'
-                            : 'Show all ${props.length} fields',
+                            : 'Show all ${visibleProps.length} fields',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
@@ -3512,7 +4047,9 @@ return Consumer<MFilesService>(
                               const SizedBox(height: 8),
                               Text(
                                 'There are no files attached to this item yet.',
-                                style: TextStyle(color: context.colors.textSecondary),
+                                style: TextStyle(
+                                  color: context.colors.textSecondary,
+                                ),
                                 textAlign: TextAlign.center,
                               ),
                             ],
@@ -3535,7 +4072,10 @@ return Consumer<MFilesService>(
                           child: InkWell(
                             borderRadius: BorderRadius.circular(12),
                             onTap:
-                                (_saving || _downloading || _changingWorkflow)
+                                (_saving ||
+                                        _downloading ||
+                                        _changingWorkflow ||
+                                        _changingClass)
                                     ? null
                                     : () => _previewFileInApp(obj, f),
                             child: ListTile(
@@ -3612,7 +4152,8 @@ return Consumer<MFilesService>(
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
                                         content: Text('Action failed: $e'),
-                                        backgroundColor: context.colors.dangerText,
+                                        backgroundColor:
+                                            context.colors.dangerText,
                                       ),
                                     );
                                   } finally {
@@ -3816,10 +4357,7 @@ return Consumer<MFilesService>(
                     ),
                     subtitle: Text(
                       'Replace the existing file with the PDF version',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: c.textSecondary,
-                      ),
+                      style: TextStyle(fontSize: 12, color: c.textSecondary),
                     ),
                     value: overwrite,
                     activeColor: c.brand,
@@ -3847,10 +4385,7 @@ return Consumer<MFilesService>(
                     ),
                     subtitle: Text(
                       'Keep the original and add the PDF alongside it',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: c.textSecondary,
-                      ),
+                      style: TextStyle(fontSize: 12, color: c.textSecondary),
                     ),
                     value: separate,
                     activeColor: c.brand,
@@ -4045,147 +4580,144 @@ return Consumer<MFilesService>(
     return '${local.day}/${local.month}/${local.year} $h:$m';
   }
 
- Widget _commentRow(ObjectComment c, {bool isPreview = false}) {
-  final colors = context.colors;
-  final dateText = _fmtCommentDate(c.modifiedDate);
-  final authorName = c.author.trim();
-  final hasAuthor = authorName.isNotEmpty;
-  final initials = hasAuthor ? _initialsFor(authorName) : '?';
+  Widget _commentRow(ObjectComment c, {bool isPreview = false}) {
+    final colors = context.colors;
+    final dateText = _fmtCommentDate(c.modifiedDate);
+    final authorName = c.author.trim();
+    final hasAuthor = authorName.isNotEmpty;
+    final initials = hasAuthor ? _initialsFor(authorName) : '?';
 
-  const avatarColors = [
-    Color(0xFF6366F1),
-    Color(0xFF0EA5E9),
-    Color(0xFF10B981),
-    Color(0xFFF59E0B),
-    Color(0xFFEF4444),
-    Color(0xFF8B5CF6),
-    Color(0xFF14B8A6),
-  ];
-  final avatarColor =
-      avatarColors[authorName.hashCode.abs() % avatarColors.length];
+    const avatarColors = [
+      Color(0xFF6366F1),
+      Color(0xFF0EA5E9),
+      Color(0xFF10B981),
+      Color(0xFFF59E0B),
+      Color(0xFFEF4444),
+      Color(0xFF8B5CF6),
+      Color(0xFF14B8A6),
+    ];
+    final avatarColor =
+        avatarColors[authorName.hashCode.abs() % avatarColors.length];
 
-  return Padding(
-    padding: const EdgeInsets.symmetric(vertical: 6),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 30,
-          height: 30,
-          decoration: BoxDecoration(
-            color: hasAuthor ? avatarColor : colors.surfaceSunken,
-            shape: BoxShape.circle,
-          ),
-          child: Center(
-            child: Text(
-              initials,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: Colors.white,
-                letterSpacing: 0.2,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: hasAuthor ? avatarColor : colors.surfaceSunken,
+              shape: BoxShape.circle,
+            ),
+            child: Center(
+              child: Text(
+                initials,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                  letterSpacing: 0.2,
+                ),
               ),
             ),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  if (hasAuthor)
-                    Flexible(
-                      child: Text(
-                        authorName,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: colors.textPrimary,
-                          letterSpacing: -0.1,
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    if (hasAuthor)
+                      Flexible(
+                        child: Text(
+                          authorName,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.textPrimary,
+                            letterSpacing: -0.1,
+                          ),
                         ),
                       ),
-                    ),
-                  if (hasAuthor && dateText.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Text(
-                        '·',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.divider,
+                    if (hasAuthor && dateText.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          '·',
+                          style: TextStyle(fontSize: 12, color: colors.divider),
                         ),
                       ),
-                    ),
-                  if (dateText.isNotEmpty)
-                    Text(
-                      dateText,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: colors.textTertiary,
-                        fontWeight: FontWeight.w400,
+                    if (dateText.isNotEmpty)
+                      Text(
+                        dateText,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: colors.textTertiary,
+                          fontWeight: FontWeight.w400,
+                        ),
                       ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 3),
-              Text(
-                c.text,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  height: 1.45,
-                  color: colors.textPrimary,
-                  letterSpacing: -0.05,
+                  ],
                 ),
-                maxLines: isPreview ? 2 : null,
-                overflow:
-                    isPreview ? TextOverflow.ellipsis : TextOverflow.visible,
-              ),
-            ],
+                const SizedBox(height: 3),
+                Text(
+                  c.text,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.45,
+                    color: colors.textPrimary,
+                    letterSpacing: -0.05,
+                  ),
+                  maxLines: isPreview ? 2 : null,
+                  overflow:
+                      isPreview ? TextOverflow.ellipsis : TextOverflow.visible,
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
-    ),
-  );
-}
+        ],
+      ),
+    );
+  }
 
   // ─────────────────────────────────────────────────────────────────────────
   // DATE SEPARATOR CHIP
   // ─────────────────────────────────────────────────────────────────────────
   Widget _dateSeparator(String label) {
-  final c = context.colors;
-  return Padding(
-    padding: const EdgeInsets.symmetric(vertical: 10),
-    child: Row(
-      children: [
-        Expanded(child: Divider(height: 1, color: c.divider)),
-        const SizedBox(width: 10),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-          decoration: BoxDecoration(
-            color: c.surfaceSunken,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w600,
-              color: c.textSecondary,
-              letterSpacing: 0.3,
+    final c = context.colors;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        children: [
+          Expanded(child: Divider(height: 1, color: c.divider)),
+          const SizedBox(width: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            decoration: BoxDecoration(
+              color: c.surfaceSunken,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: c.textSecondary,
+                letterSpacing: 0.3,
+              ),
             ),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(child: Divider(height: 1, color: c.divider)),
-      ],
-    ),
-  );
-}
+          const SizedBox(width: 10),
+          Expanded(child: Divider(height: 1, color: c.divider)),
+        ],
+      ),
+    );
+  }
 
   String _dateGroupLabel(DateTime? dt) {
     if (dt == null) return '';
@@ -4360,7 +4892,9 @@ return Consumer<MFilesService>(
                                   color: context.colors.brandTint,
                                   borderRadius: BorderRadius.circular(20),
                                   border: Border.all(
-                                    color: context.colors.brand.withOpacity(0.25),
+                                    color: context.colors.brand.withOpacity(
+                                      0.25,
+                                    ),
                                   ),
                                 ),
                                 child: Row(
@@ -4478,10 +5012,7 @@ return Consumer<MFilesService>(
         color: c.surfaceSunken,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color:
-              _commentInputFocused
-                  ? c.brand.withOpacity(0.5)
-                  : c.divider,
+          color: _commentInputFocused ? c.brand.withOpacity(0.5) : c.divider,
           width: _commentInputFocused ? 1.5 : 1,
         ),
         boxShadow:
@@ -4509,10 +5040,7 @@ return Consumer<MFilesService>(
             child: Container(
               width: 30,
               height: 30,
-              decoration: BoxDecoration(
-                color: c.brand,
-                shape: BoxShape.circle,
-              ),
+              decoration: BoxDecoration(color: c.brand, shape: BoxShape.circle),
               child: Center(
                 child:
                     _currentUserInitials.isNotEmpty
@@ -4574,9 +5102,15 @@ return Consumer<MFilesService>(
                       fontSize: 14,
                       letterSpacing: -0.1,
                     ),
+                    filled: false,                     
+                    fillColor: Colors.transparent,
+                    hoverColor: Colors.transparent,
                     border: InputBorder.none,
                     enabledBorder: InputBorder.none,
                     focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    errorBorder: InputBorder.none,
+                    focusedErrorBorder: InputBorder.none,
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 4,
@@ -4610,9 +5144,7 @@ return Consumer<MFilesService>(
                           height: 32,
                           decoration: BoxDecoration(
                             color:
-                                canSend
-                                    ? c.brand
-                                    : c.brand.withOpacity(0.35),
+                                canSend ? c.brand : c.brand.withOpacity(0.35),
                             shape: BoxShape.circle,
                           ),
                           child:
@@ -4750,14 +5282,16 @@ return Consumer<MFilesService>(
             AnimatedContainer(
               duration: const Duration(milliseconds: 200),
               decoration: BoxDecoration(
-                color: hasDirtySelection
-                    ? context.colors.brandTint
-                    : context.colors.surfaceSunken,
+                color:
+                    hasDirtySelection
+                        ? context.colors.brandTint
+                        : context.colors.surfaceSunken,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: hasDirtySelection
-                      ? context.colors.brand
-                      : context.colors.border,
+                  color:
+                      hasDirtySelection
+                          ? context.colors.brand
+                          : context.colors.border,
                   width: hasDirtySelection ? 1.5 : 1,
                 ),
               ),
@@ -4834,7 +5368,9 @@ return Consumer<MFilesService>(
                     decoration: BoxDecoration(
                       color: context.colors.brandTint,
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: context.colors.brand.withOpacity(0.35)),
+                      border: Border.all(
+                        color: context.colors.brand.withOpacity(0.35),
+                      ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -4940,7 +5476,8 @@ return Consumer<MFilesService>(
                   ),
                 ),
                 GestureDetector(
-                  onTap: busy ? null : () => setState(() => _editingPropId = p.id),
+                  onTap:
+                      busy ? null : () => setState(() => _editingPropId = p.id),
                   child: Container(
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
@@ -4986,11 +5523,12 @@ return Consumer<MFilesService>(
         final c = context.colors;
         return Expanded(
           child: GestureDetector(
-            onTap: selected
-                ? null
-                : () => setState(() {
-                    _dirty[p.id] = p.copyWith(editedValue: value);
-                  }),
+            onTap:
+                selected
+                    ? null
+                    : () => setState(() {
+                      _dirty[p.id] = p.copyWith(editedValue: value);
+                    }),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               margin: const EdgeInsets.all(4),
@@ -5021,7 +5559,10 @@ return Consumer<MFilesService>(
           const SizedBox(height: 8),
           Container(
             decoration: BoxDecoration(
-              color: isDirty ? context.colors.brandTint : context.colors.surfaceSunken,
+              color:
+                  isDirty
+                      ? context.colors.brandTint
+                      : context.colors.surfaceSunken,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: isDirty ? context.colors.brand : context.colors.border,
@@ -5031,11 +5572,7 @@ return Consumer<MFilesService>(
             child: Row(
               children: [
                 pill('Yes', true),
-                Container(
-                  width: 1,
-                  height: 36,
-                  color: context.colors.divider,
-                ),
+                Container(width: 1, height: 36, color: context.colors.divider),
                 pill('No', false),
               ],
             ),
@@ -5219,8 +5756,12 @@ return Consumer<MFilesService>(
             cursorColor: context.colors.brand,
             decoration: InputDecoration(
               filled: true,
-              fillColor: isDirty ? context.colors.brandTint : context.colors.inputFill,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              fillColor:
+                  isDirty ? context.colors.brandTint : context.colors.inputFill,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 14,
+              ),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
                 borderSide: BorderSide(color: context.colors.border),
@@ -5237,9 +5778,10 @@ return Consumer<MFilesService>(
                 borderSide: BorderSide(color: context.colors.brand, width: 2),
               ),
             ),
-            onChanged: (v) => setState(() {
-              _dirty[p.id] = p.copyWith(editedValue: v);
-            }),
+            onChanged:
+                (v) => setState(() {
+                  _dirty[p.id] = p.copyWith(editedValue: v);
+                }),
           ),
         ],
       );
@@ -5290,25 +5832,27 @@ return Consumer<MFilesService>(
               color: (isDirty && !_saving) ? c.brand : c.surfaceSunken,
               borderRadius: BorderRadius.circular(8),
             ),
-            child: _saving && _editingPropId == p.id
-                ? const SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+            child:
+                _saving && _editingPropId == p.id
+                    ? const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    )
+                    : Text(
+                      'Save',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color:
+                            (isDirty && !_saving)
+                                ? Colors.white
+                                : c.textTertiary,
+                      ),
                     ),
-                  )
-                : Text(
-                    'Save',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: (isDirty && !_saving)
-                          ? Colors.white
-                          : c.textTertiary,
-                    ),
-                  ),
           ),
         ),
       ],
@@ -5340,9 +5884,11 @@ return Consumer<MFilesService>(
               ),
             ),
             GestureDetector(
-              onTap: busy
-                  ? null
-                  : () => _startEditingField(prop, _valueToText(prop.value)),
+              onTap:
+                  busy
+                      ? null
+                      : () =>
+                          _startEditingField(prop, _valueToText(prop.value)),
               child: Container(
                 padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
@@ -5384,7 +5930,7 @@ return Consumer<MFilesService>(
   /// target, just a "Read only" tag so it's visually distinct from editable
   /// fields that simply haven't been tapped yet.
   Widget _readOnlyRow(String label, String value) {
-    final c = context.colors;                             
+    final c = context.colors;
     final hasValue = value.trim().isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -5672,7 +6218,8 @@ class _SendForSigningDialogState extends State<_SendForSigningDialog> {
                                           vertical: 3,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: context.colors.warningBorder.withOpacity(0.3),
+                                          color: context.colors.warningBorder
+                                              .withOpacity(0.3),
                                           borderRadius: BorderRadius.circular(
                                             20,
                                           ),
@@ -5721,7 +6268,9 @@ class _SendForSigningDialogState extends State<_SendForSigningDialog> {
                                 controller: _controllers[i],
                                 keyboardType: TextInputType.emailAddress,
                                 onChanged: (_) => setState(() {}),
-                                style: TextStyle(color: context.colors.textPrimary),
+                                style: TextStyle(
+                                  color: context.colors.textPrimary,
+                                ),
                                 cursorColor: context.colors.brand,
                                 decoration: InputDecoration(
                                   hintText: 'name@example.com',
@@ -5760,7 +6309,8 @@ class _SendForSigningDialogState extends State<_SendForSigningDialog> {
                                     borderSide: BorderSide(
                                       color:
                                           error != null
-                                              ? context.colors.dangerText.withOpacity(0.5)
+                                              ? context.colors.dangerText
+                                                  .withOpacity(0.5)
                                               : isValid
                                               ? context.colors.brand
                                               : context.colors.inputBorder,
@@ -6147,30 +6697,34 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
     // Find the current user's entry in the list
     final myEntry = widget.allEntries.firstWhere(
       (e) => e.userId == widget.currentUserId,
-      orElse: () => UserPermissionEntry(
-        userId: widget.currentUserId ?? 0,
-        fullName: widget.myFullName ?? 'You',
-        permission: widget.myPermission ?? UserPermission.denyAll,
-      ),
+      orElse:
+          () => UserPermissionEntry(
+            userId: widget.currentUserId ?? 0,
+            fullName: widget.myFullName ?? 'You',
+            permission: widget.myPermission ?? UserPermission.denyAll,
+          ),
     );
 
     // Extract everyone EXCEPT the current user
-    final others = widget.allEntries
-        .where((e) => e.userId != widget.currentUserId)
-        .toList();
+    final others =
+        widget.allEntries
+            .where((e) => e.userId != widget.currentUserId)
+            .toList();
 
     // Apply search filter
-    final filteredOthers = others.where((e) {
-      if (_searchQuery.isEmpty) return true;
-      final query = _searchQuery.toLowerCase();
-      return e.displayName.toLowerCase().contains(query);
-    }).toList();
+    final filteredOthers =
+        others.where((e) {
+          if (_searchQuery.isEmpty) return true;
+          final query = _searchQuery.toLowerCase();
+          return e.displayName.toLowerCase().contains(query);
+        }).toList();
 
     // Determine how many to show initially
     // If searching, show all matches. If not searching, limit to 4 unless expanded.
-    final displayedUsers = _searchQuery.isNotEmpty
-        ? filteredOthers
-        : (_showAllUsers ? others : others.take(4).toList());
+    final displayedUsers =
+        _searchQuery.isNotEmpty
+            ? filteredOthers
+            : (_showAllUsers ? others : others.take(4).toList());
 
     // Determine if the "Show all" pill should appear
     final showAllButton = _searchQuery.isEmpty && others.length > 4;
@@ -6231,8 +6785,11 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
                           color: context.colors.surfaceSunken,
                           borderRadius: BorderRadius.circular(10),
                         ),
-                        child: Icon(Icons.close,
-                            size: 16, color: context.colors.textSecondary),
+                        child: Icon(
+                          Icons.close,
+                          size: 16,
+                          color: context.colors.textSecondary,
+                        ),
                       ),
                     ),
                   ],
@@ -6266,14 +6823,13 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
                         color: context.colors.shadow,
                         blurRadius: 10,
                         offset: const Offset(0, 4),
-                      )
+                      ),
                     ],
                   ),
                   child: _buildUserRow(myEntry, isMe: true, isLast: true),
                 ),
 
                 //
-
 
                 // ── Other Users ──
                 if (others.isNotEmpty) ...[
@@ -6306,20 +6862,21 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
                           size: 20,
                           color: context.colors.textSecondary,
                         ),
-                        suffixIcon: _searchQuery.isNotEmpty
-                            ? IconButton(
-                                icon: Icon(
-                                  Icons.clear,
-                                  size: 18,
-                                  color: context.colors.textSecondary,
-                                ),
-                                onPressed: () {
-                                  _searchCtrl.clear();
-                                  setState(() => _searchQuery = '');
-                                  FocusScope.of(context).unfocus();
-                                },
-                              )
-                            : null,
+                        suffixIcon:
+                            _searchQuery.isNotEmpty
+                                ? IconButton(
+                                  icon: Icon(
+                                    Icons.clear,
+                                    size: 18,
+                                    color: context.colors.textSecondary,
+                                  ),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() => _searchQuery = '');
+                                    FocusScope.of(context).unfocus();
+                                  },
+                                )
+                                : null,
 
                         // Rounded fill is provided by the TextField itself, so the
                         // OutlineInputBorder's borderRadius actually clips the fill.
@@ -6337,7 +6894,9 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
                           borderRadius: BorderRadius.circular(10),
                           borderSide: BorderSide.none,
                         ),
-                        contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 14,
+                        ),
                         isDense: true,
                       ),
                     ),
@@ -6360,8 +6919,11 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
                             child: Center(
                               child: Column(
                                 children: [
-                                  Icon(Icons.person_off_outlined,
-                                      size: 28, color: context.colors.textTertiary),
+                                  Icon(
+                                    Icons.person_off_outlined,
+                                    size: 28,
+                                    color: context.colors.textTertiary,
+                                  ),
                                   const SizedBox(height: 8),
                                   Text(
                                     'No users found',
@@ -6379,8 +6941,8 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
                           // Bounded, independently-scrolling list.
                           ConstrainedBox(
                             constraints: BoxConstraints(
-                              maxHeight: MediaQuery.of(context).size.height *
-                                  0.35,
+                              maxHeight:
+                                  MediaQuery.of(context).size.height * 0.35,
                             ),
                             child: ListView.builder(
                               shrinkWrap: true,
@@ -6391,8 +6953,7 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
                                 return _buildUserRow(
                                   displayedUsers[i],
                                   isMe: false,
-                                  isLast:
-                                      i == displayedUsers.length - 1,
+                                  isLast: i == displayedUsers.length - 1,
                                 );
                               },
                             ),
@@ -6401,18 +6962,22 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
                         // ── Show all / Show less (pinned below the list) ──
                         if (showAllButton)
                           InkWell(
-                            onTap: () => setState(
-                                () => _showAllUsers = !_showAllUsers),
+                            onTap:
+                                () => setState(
+                                  () => _showAllUsers = !_showAllUsers,
+                                ),
                             borderRadius: const BorderRadius.vertical(
-                                bottom: Radius.circular(14)),
+                              bottom: Radius.circular(14),
+                            ),
                             child: Container(
                               width: double.infinity,
-                              padding:
-                                  const EdgeInsets.symmetric(vertical: 14),
+                              padding: const EdgeInsets.symmetric(vertical: 14),
                               decoration: BoxDecoration(
                                 border: Border(
-                                    top: BorderSide(
-                                        color: context.colors.divider)),
+                                  top: BorderSide(
+                                    color: context.colors.divider,
+                                  ),
+                                ),
                               ),
                               child: Center(
                                 child: Text(
@@ -6442,20 +7007,28 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
   }
 
   // ── Unified Row for Both You and Others ──
-  Widget _buildUserRow(UserPermissionEntry e, {required bool isMe, bool isLast = false}) {
+  Widget _buildUserRow(
+    UserPermissionEntry e, {
+    required bool isMe,
+    bool isLast = false,
+  }) {
     final name = e.displayName;
-    
+
     // Generate initials (e.g. "Mathew Namanda" -> "MN")
     final parts = name.split(' ').where((s) => s.isNotEmpty).toList();
-    final initials = parts.length >= 2
-        ? '${parts.first[0]}${parts.last[0]}'.toUpperCase()
-        : name.substring(0, name.length.clamp(0, 2)).toUpperCase();
+    final initials =
+        parts.length >= 2
+            ? '${parts.first[0]}${parts.last[0]}'.toUpperCase()
+            : name.substring(0, name.length.clamp(0, 2)).toUpperCase();
 
     final p = e.permission;
 
     return Container(
       decoration: BoxDecoration(
-        border: isLast ? null : Border(bottom: BorderSide(color: context.colors.divider)),
+        border:
+            isLast
+                ? null
+                : Border(bottom: BorderSide(color: context.colors.divider)),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Row(
@@ -6480,7 +7053,7 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
             ),
           ),
           const SizedBox(width: 12),
-          
+
           // Name & ID
           Expanded(
             child: Text(
@@ -6494,7 +7067,7 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          
+
           // Permission Badges (R E D A)
           Row(
             mainAxisSize: MainAxisSize.min,
@@ -6515,109 +7088,119 @@ class _PermissionsSheetState extends State<_PermissionsSheet> {
 
   // Small badges for the list view
   Widget _miniPermChip(String label, bool allowed, bool isMe) => Container(
-      width: 18,
-      height: 18,
-      decoration: BoxDecoration(
-        color: allowed
-            ? (isMe ? context.colors.brand : context.colors.brand.withOpacity(0.1))
-            : context.colors.surfaceSunken, // slate-100 – gives the letter a shape
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Center(
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            color: allowed
-                ? (isMe ? Colors.white : context.colors.brand)
-                : context.colors.textTertiary, // slate-400 – legible on white
-          ),
+    width: 18,
+    height: 18,
+    decoration: BoxDecoration(
+      color:
+          allowed
+              ? (isMe
+                  ? context.colors.brand
+                  : context.colors.brand.withOpacity(0.1))
+              : context
+                  .colors
+                  .surfaceSunken, // slate-100 – gives the letter a shape
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Center(
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color:
+              allowed
+                  ? (isMe ? Colors.white : context.colors.brand)
+                  : context.colors.textTertiary, // slate-400 – legible on white
         ),
       ),
-    );
+    ),
+  );
 
-    //
-    Widget _permissionLegend() => Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: Row(
-        children: const [
-          Expanded(child: _LegendItem('R', 'Read')),
-          Expanded(child: _LegendItem('E', 'Edit')),
-          Expanded(child: _LegendItem('D', 'Delete')),
-          Expanded(child: _LegendItem('A', 'Attach')),
-        ],
-      ),
-    );
+  //
+  Widget _permissionLegend() => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    child: Row(
+      children: const [
+        Expanded(child: _LegendItem('R', 'Read')),
+        Expanded(child: _LegendItem('E', 'Edit')),
+        Expanded(child: _LegendItem('D', 'Delete')),
+        Expanded(child: _LegendItem('A', 'Attach')),
+      ],
+    ),
+  );
 
   Widget _classDeletedBanner() => Container(
-        width: double.infinity,
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: context.colors.warningSurface,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: context.colors.warningBorder),
+    width: double.infinity,
+    margin: const EdgeInsets.only(bottom: 10),
+    padding: const EdgeInsets.all(10),
+    decoration: BoxDecoration(
+      color: context.colors.warningSurface,
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: context.colors.warningBorder),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(
+          Icons.warning_amber_rounded,
+          size: 15,
+          color: context.colors.warningText,
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(Icons.warning_amber_rounded, size: 15, color: context.colors.warningText),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'The class for this object has been deleted.',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: context.colors.warningText,
-                ),
-              ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'The class for this object has been deleted.',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: context.colors.warningText,
             ),
-          ],
+          ),
         ),
-      );
+      ],
+    ),
+  );
 
   Widget _sectionLabel(String text) => Text(
-        text,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w800,
-          color: context.colors.textPrimary,
-          letterSpacing: 0.8,
-        ),
-      );
+    text,
+    style: TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w800,
+      color: context.colors.textPrimary,
+      letterSpacing: 0.8,
+    ),
+  );
 
   Widget _infoRow(String label, String value) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 70,
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: context.colors.textSecondary,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 70,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              color: context.colors.textSecondary,
+              fontWeight: FontWeight.w500,
             ),
-            Expanded(
-              child: Text(
-                value.isEmpty ? '-' : value,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: context.colors.textPrimary,
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
-      );
+        Expanded(
+          child: Text(
+            value.isEmpty ? '-' : value,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: context.colors.textPrimary,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 // ignore: unused_element
@@ -6635,35 +7218,35 @@ class _LegendItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 18,
-            height: 18,
-            decoration: BoxDecoration(
-              color: context.colors.brandTint,
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Center(
-              child: Text(
-                letter,
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: context.colors.brand,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            label,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 18,
+        height: 18,
+        decoration: BoxDecoration(
+          color: context.colors.brandTint,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Center(
+          child: Text(
+            letter,
             style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w500,
-              color: context.colors.textSecondary,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              color: context.colors.brand,
             ),
           ),
-        ],
-      );
+        ),
+      ),
+      const SizedBox(width: 6),
+      Text(
+        label,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w500,
+          color: context.colors.textSecondary,
+        ),
+      ),
+    ],
+  );
 }

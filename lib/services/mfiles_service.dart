@@ -173,7 +173,6 @@ class MFilesService extends ChangeNotifier {
           ? _resolveServerAddress(_serverAddress!).authUrl
           : 'https://auth.alignsys.tech';
 
-
   Future<void> setServerAddress(String address) async {
     final normalized = address.trim().replaceAll(RegExp(r'/+$'), '');
     _serverAddress = normalized.isEmpty ? null : normalized;
@@ -1168,6 +1167,50 @@ class MFilesService extends ChangeNotifier {
     }
   }
 
+  // Fetches templates for a specific class in the selected vault.
+  Future<List<Map<String, dynamic>>> fetchTemplatesForClass({
+    required int classId,
+  }) async {
+    if (selectedVault == null || accessToken == null) {
+      return [];
+    }
+
+    try {
+      final url = Uri.parse(
+        '$baseUrl/api/Templates/GetClassTemplate/$vaultGuidWithBraces/$classId',
+      );
+
+      debugPrint('🔍 Fetching templates: $url');
+
+      final response = await _authenticatedRequest(
+        () => http.get(url, headers: _authHeadersNoJson),
+      );
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body) as List;
+
+        // Map the response to a consistent format for the UI.
+        return data
+            .map((e) {
+              return {
+                'id': (e['id'] as num?)?.toInt() ?? 0,
+                'title': (e['title'] ?? 'Template').toString(),
+              };
+            })
+            .where((t) => t['id'] != 0)
+            .toList();
+      }
+
+      debugPrint(
+        '⚠️ Failed to fetch templates: ${response.statusCode} ${response.body}',
+      );
+      return [];
+    } catch (e) {
+      debugPrint('❌ Error fetching templates: $e');
+      return [];
+    }
+  }
+
   void clearClassPropertiesCache() {
     _classPropsCache.clear();
     if (kDebugMode) {
@@ -1234,7 +1277,10 @@ class MFilesService extends ChangeNotifier {
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body) as List;
-        final results = data.map((e) => ViewObject.fromJson(e, forUserId: mfilesUserId)).toList();
+        final results =
+            data
+                .map((e) => ViewObject.fromJson(e, forUserId: mfilesUserId))
+                .toList();
 
         searchResults = results;
         warmExtensionsForObjects(results);
@@ -1256,7 +1302,7 @@ class MFilesService extends ChangeNotifier {
   }
 
   List<ObjectClass> getUngroupedClassesForType(int objectTypeId) =>
-    _classesByObjectType[objectTypeId]?.unGrouped ?? [];
+      _classesByObjectType[objectTypeId]?.unGrouped ?? [];
 
   List<ObjectClass> getAllClasses() {
     final seen = <int>{};
@@ -1310,7 +1356,10 @@ class MFilesService extends ChangeNotifier {
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body) as List;
-        final results = data.map((e) => ViewObject.fromJson(e, forUserId: mfilesUserId)).toList();
+        final results =
+            data
+                .map((e) => ViewObject.fromJson(e, forUserId: mfilesUserId))
+                .toList();
 
         searchResults = results;
         warmExtensionsForObjects(results);
@@ -1683,13 +1732,20 @@ class MFilesService extends ChangeNotifier {
 
         // ADD THIS DEBUG PRINT
         if (data.isNotEmpty) {
-          debugPrint('🚨 RECENT OBJECT RAW PERMISSIONS: ${data.first['userPermission']}');
+          debugPrint(
+            '🚨 RECENT OBJECT RAW PERMISSIONS: ${data.first['userPermission']}',
+          );
         }
         //
 
         final fetched =
             data
-                .map((e) => ViewObject.fromJson(e as Map<String, dynamic>, forUserId: mfilesUserId))
+                .map(
+                  (e) => ViewObject.fromJson(
+                    e as Map<String, dynamic>,
+                    forUserId: mfilesUserId,
+                  ),
+                )
                 .toList();
         fetched.sort((a, b) {
           final ad =
@@ -1879,6 +1935,111 @@ class MFilesService extends ChangeNotifier {
       _setError('Error updating object props: $e');
       return false;
     } finally {
+      _setLoading(false);
+    }
+  }
+
+  /// Changes the class of an existing object.
+  /// This is a metadata-only operation: it preserves the file contents,
+  /// version history, and checkout state.
+    Future<bool> changeObjectClass({
+    required int objectId,
+    required int objectTypeId,
+    required int oldClassId,
+    required int newClassId,
+    required List<Map<String, dynamic>> props,
+  }) async {
+    _setLoading(true);
+    _setError(null);
+
+    final wasCheckedOutLocally = isCheckedOutLocally(objectId);
+    bool autoCheckedOut = false;
+
+    try {
+      if (selectedVault == null || accessToken == null || mfilesUserId == null) {
+        return false;
+      }
+
+      // 1. M-Files requires the object to be checked out to change class.
+      // If it's not already checked out locally, check it out now.
+      if (!wasCheckedOutLocally) {
+        final checkoutSuccess = await checkoutObject(
+          objectId: objectId,
+          objectTypeId: objectTypeId,
+        );
+        
+        if (checkoutSuccess) {
+          autoCheckedOut = true;
+        } else {
+          // If checkout fails, it might be a stale local cache or checked out by someone else.
+          // We'll try to proceed anyway; if it's checked out by someone else, the class change will fail below.
+          debugPrint('⚠️ Checkout failed, attempting class change anyway...');
+        }
+      }
+
+      final url = Uri.parse('$baseUrl/api/objectinstance/ModifyObjectClass');
+
+      final body = {
+        "objectID": objectId,
+        "objectTypeID": objectTypeId,
+        "oldClassID": oldClassId,
+        "newClassID": newClassId,
+        "properties":
+            props.map((p) {
+              return {
+                "propId": p["id"],
+                "value": (p["value"] ?? "").toString(),
+                "propertytype": (p["datatype"] ?? "MFDatatypeText")
+                    .toString()
+                    .replaceAll('MFDataType', 'MFDatatype'),
+                "displayValue": "",
+                "propGuid": "",
+                "alias": "",
+                "propertyName": "",
+              };
+            }).toList(),
+        "vaultGuid": vaultGuidWithBraces, // ✅ camelCase
+        "userID": mfilesUserId, // ✅ camelCase
+      };
+
+      debugPrint('ModifyObjectClass request: ${jsonEncode(body)}');
+
+      final resp = await http.post(
+        url,
+        headers: _authHeaders,
+        body: jsonEncode(body),
+      );
+
+      debugPrint('ModifyObjectClass status: ${resp.statusCode}');
+      debugPrint('ModifyObjectClass response: ${resp.body}');
+
+      if (resp.statusCode == 200 ||
+          resp.statusCode == 201 ||
+          resp.statusCode == 204) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map && decoded['objID'] != null) {
+          debugPrint('✅ Object class changed. New ObjID: ${decoded['objID']}');
+        }
+        return true;
+      }
+
+      _setError(
+        _looksLikeCheckedOutConflict(resp)
+            ? 'This item is checked out by someone else and can\'t be modified right now.'
+            : 'Class change failed (${resp.statusCode}): ${resp.body}',
+      );
+      return false;
+    } catch (e) {
+      _setError('Error modifying object class: $e');
+      return false;
+    } finally {
+      // 2. Clean up: If we auto-checked-out the object, check it back in.
+      if (autoCheckedOut) {
+        await undoCheckoutObject(
+          objectId: objectId,
+          objectTypeId: objectTypeId,
+        );
+      }
       _setLoading(false);
     }
   }
@@ -2158,7 +2319,7 @@ class MFilesService extends ChangeNotifier {
       for (final r in results) {
         debugPrint('rel warm: id=${r.id} result=${r.hasRel}');
         _relInFlight.remove(r.id);
-        if (r.hasRel == null) continue; 
+        if (r.hasRel == null) continue;
         _hasRelationshipsCache[r.id] = r.hasRel!;
         _saveRelationshipToPrefs(r.id, r.hasRel!);
       }
@@ -2168,16 +2329,19 @@ class MFilesService extends ChangeNotifier {
   }
 
   Future<void> warmRelationshipsForObjects(List<ViewObject> objects) {
-  final batch = objects
-      .where((o) => o.id > 0)
-      .map((o) => (
-        objectId: o.id,
-        objectTypeId: o.objectTypeId,
-        versionId: o.versionId,
-      ))
-      .toList();
-  return _warmRelationshipsBatch(batch);
-}
+    final batch =
+        objects
+            .where((o) => o.id > 0)
+            .map(
+              (o) => (
+                objectId: o.id,
+                objectTypeId: o.objectTypeId,
+                versionId: o.versionId,
+              ),
+            )
+            .toList();
+    return _warmRelationshipsBatch(batch);
+  }
 
   void warmRelationshipsForItems(List<ViewContentItem> items) {
     final batch =
@@ -2347,7 +2511,11 @@ class MFilesService extends ChangeNotifier {
   void syncCheckoutStateForItems(List<ViewContentItem> items) {
     for (final it in items) {
       if (it.id <= 0) continue;
-      syncCheckoutStateFromServer(it.id, it.isCheckedOut, ownerId: it.checkoutUserId);
+      syncCheckoutStateFromServer(
+        it.id,
+        it.isCheckedOut,
+        ownerId: it.checkoutUserId,
+      );
     }
   }
 
@@ -3374,42 +3542,43 @@ class MFilesService extends ChangeNotifier {
 
   List<VaultWorkflowDefinition>? _vaultWorkflowsCache;
 
-Future<List<VaultWorkflowDefinition>> fetchVaultWorkflowDefinitions({
-  bool forceRefresh = false,
-}) async {
-  if (selectedVault == null || mfilesUserId == null || accessToken == null) {
-    throw Exception('Session not ready');
-  }
+  Future<List<VaultWorkflowDefinition>> fetchVaultWorkflowDefinitions({
+    bool forceRefresh = false,
+  }) async {
+    if (selectedVault == null || mfilesUserId == null || accessToken == null) {
+      throw Exception('Session not ready');
+    }
 
-  if (!forceRefresh && _vaultWorkflowsCache != null) {
-    return _vaultWorkflowsCache!;
-  }
+    if (!forceRefresh && _vaultWorkflowsCache != null) {
+      return _vaultWorkflowsCache!;
+    }
 
-  final url = Uri.parse(
-    '$baseUrl/api/WorkflowsInstance/GetVaultsWorkflows/$vaultGuidWithBraces/$mfilesUserId',
-  );
-
-  final resp = await _authenticatedRequest(
-    () => http.get(url, headers: _authHeadersNoJson),
-  );
-
-  if (resp.statusCode != 200) {
-    throw Exception(
-      'GetVaultsWorkflows (definitions) failed: ${resp.statusCode} ${resp.body}',
+    final url = Uri.parse(
+      '$baseUrl/api/WorkflowsInstance/GetVaultsWorkflows/$vaultGuidWithBraces/$mfilesUserId',
     );
+
+    final resp = await _authenticatedRequest(
+      () => http.get(url, headers: _authHeadersNoJson),
+    );
+
+    if (resp.statusCode != 200) {
+      throw Exception(
+        'GetVaultsWorkflows (definitions) failed: ${resp.statusCode} ${resp.body}',
+      );
+    }
+
+    final decoded = json.decode(resp.body);
+    if (decoded is! List) return <VaultWorkflowDefinition>[];
+
+    final list =
+        decoded
+            .whereType<Map<String, dynamic>>()
+            .map(VaultWorkflowDefinition.fromJson)
+            .toList();
+
+    _vaultWorkflowsCache = list;
+    return list;
   }
-
-  final decoded = json.decode(resp.body);
-  if (decoded is! List) return <VaultWorkflowDefinition>[];
-
-  final list = decoded
-      .whereType<Map<String, dynamic>>()
-      .map(VaultWorkflowDefinition.fromJson)
-      .toList();
-
-  _vaultWorkflowsCache = list;
-  return list;
-}
 
   Future<WorkflowDefinition> fetchWorkflowDefinition(int workflowId) async {
     final url = Uri.parse(
@@ -3782,13 +3951,11 @@ Future<List<VaultWorkflowDefinition>> fetchVaultWorkflowDefinitions({
       return null;
     }
 
-    debugPrint(
-      '✅ New object ID: $newObjectId'
-    );
+    debugPrint('✅ New object ID: $newObjectId');
 
     // ── Patch the properties onto the new object ──────────────────────────
     if (props == null || props.isEmpty) {
-      return newObjectId;                // nothing to patch, but we have an ID
+      return newObjectId; // nothing to patch, but we have an ID
     }
 
     // Convert the template payload props into the format updateObjectProps expects
@@ -3879,6 +4046,9 @@ Future<List<VaultWorkflowDefinition>> fetchVaultWorkflowDefinitions({
       () => http.get(url, headers: _authHeadersNoJson),
     );
 
+    debugPrint('📋 fetchClassTemplateProps status: ${resp.statusCode}');
+    debugPrint('📋 fetchClassTemplateProps body: ${resp.body}');
+
     if (resp.statusCode == 200) {
       final decoded = json.decode(resp.body);
       if (decoded is List) {
@@ -3901,7 +4071,9 @@ Future<List<VaultWorkflowDefinition>> fetchVaultWorkflowDefinitions({
       throw Exception('Session not ready');
     }
 
-    final url = Uri.parse('$baseUrl/api/Templates/GetTemplate/$vaultGuid');
+    final url = Uri.parse(
+      '$baseUrl/api/Templates/GetTemplate/$vaultGuid/$mfilesUserId',
+    );
 
     debugPrint('📋 fetchAllTemplates URL: $url');
 
@@ -3910,6 +4082,7 @@ Future<List<VaultWorkflowDefinition>> fetchVaultWorkflowDefinitions({
     );
 
     debugPrint('📋 fetchAllTemplates status: ${resp.statusCode}');
+    debugPrint('📋 fetchAllTemplates body: ${resp.body}');
 
     if (resp.statusCode == 200) {
       final decoded = json.decode(resp.body);
@@ -3919,7 +4092,13 @@ Future<List<VaultWorkflowDefinition>> fetchVaultWorkflowDefinitions({
       throw Exception('Unexpected fetchAllTemplates response shape');
     }
 
-    if (resp.statusCode == 404) return [];
+    // Don't silently eat 404s — log them so this class of bug is visible
+    if (resp.statusCode == 404) {
+      debugPrint(
+        '⚠️ GetTemplate 404 — check URL contains vaultGuid AND userId',
+      );
+      return [];
+    }
 
     throw Exception(
       'fetchAllTemplates failed: ${resp.statusCode} ${resp.body}',
@@ -4353,11 +4532,15 @@ class VaultWorkflowDefinition {
     final statesRaw = (m['states'] as List?) ?? const [];
     return VaultWorkflowDefinition(
       workflowId: (m['workflowId'] as num).toInt(),
-      workflowName: (m['workflowName'] as String?) ?? 'Workflow ${m['workflowId']}',
+      workflowName:
+          (m['workflowName'] as String?) ?? 'Workflow ${m['workflowId']}',
       classId: (m['classId'] as num?)?.toInt() ?? 0,
-      states: statesRaw
-          .map((s) => VaultWorkflowState.fromJson(s as Map<String, dynamic>))
-          .toList(),
+      states:
+          statesRaw
+              .map(
+                (s) => VaultWorkflowState.fromJson(s as Map<String, dynamic>),
+              )
+              .toList(),
     );
   }
 

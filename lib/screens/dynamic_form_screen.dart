@@ -26,6 +26,7 @@ import '../models/quick_create_result.dart';
 import '../models/view_object.dart';
 import '../utils/conditional_properties.dart';
 import 'package:path_provider/path_provider.dart';
+import 'template_form_screen.dart';
 
 class DynamicFormScreen extends StatefulWidget {
   const DynamicFormScreen({
@@ -38,11 +39,21 @@ class DynamicFormScreen extends StatefulWidget {
     this.copyFrom,
     this.copyFromPrefetchedProps,
     this.templateId,
+    this.classChangeFrom,
+    this.classChangeTo,
+    this.classChangeFromProps,
+    this.classChangeCarryOverProps,
   });
 
   final VaultObjectType objectType;
   final ObjectClass? objectClass;
   final String? templateId;
+
+  /// When set, this form acts as a "Change Class" flow rather than a create/copy flow.
+  final ViewObject? classChangeFrom;
+  final ObjectClass? classChangeTo;
+  final List<Map<String, dynamic>>? classChangeFromProps;
+  final List<Map<String, dynamic>>? classChangeCarryOverProps;
 
   /// When set, pre-populates the file attachment section with a scanned PDF
   /// so the user only needs to pick a class and fill metadata.
@@ -94,6 +105,9 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
   ObjectClass? _selectedClass;
   bool _isLoadingClasses = false;
 
+  // Store available templates for the selected document class
+  List<Map<String, dynamic>> _availableTemplates = [];
+
   // Track whether the user has attempted to submit the form, so we can show validation errors only after the first attempt.
   bool _submitAttempted = false;
 
@@ -102,6 +116,17 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
   //         holds whatever was fetched last) from leaking into this form when
   //         the user switches class quickly or two fetches race each other.
   List<ClassProperty> _localProperties = [];
+
+  // ── NEW: Holds the source props carried over from a previous class
+  List<Map<String, dynamic>> _carryOverProps = [];
+
+  // ── Carry-over card display state ──
+  bool _carryOverExpanded = false;
+  static const int _carryOverPreviewCount = 3;
+  static const List<String> _monthShort = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
 
   // Track which text fields have been filled
   final Map<int, bool> _fieldFilled = {};
@@ -143,15 +168,14 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
   void initState() {
     super.initState();
     _currentObjectType = widget.objectType;
-    _selectedClass = widget.objectClass;
+    _selectedClass = widget.objectClass ?? widget.classChangeTo;
 
-    // ── NEW: Make a Copy — pre-select the source's class.
+    // ── NEW: Make a Copy or Change Class — pre-select the source's class.
     if (widget.copyFrom != null && widget.objectClass == null) {
-      // We don't have ObjectClass here yet; the fetch below will find it by id.
       // Defer assignment until after fetchObjectClasses() returns.
     }
 
-    // ── Make-a-copy: block the form until the first prefill finishes.
+    // ── Block the form until the prefill finishes.
     _copyPrefillPending = widget.copyFrom != null;
 
     // Pre-populate file section when launched from the scan flow.
@@ -201,9 +225,9 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
         if (mounted && _selectedClass?.id == targetClassId) {
           setState(() {
             _localProperties = List.from(service.classProperties);
+            _computeCarryOverProps();
           });
-          // ── NEW: prefill once we know the target class's property set.
-          if (widget.copyFrom != null) {
+          if (widget.copyFrom != null || widget.classChangeFrom != null) {
             unawaited(_applyCopyPrefill());
           }
         }
@@ -265,6 +289,64 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
       ],
     );
   }
+
+  Widget _classChangeBanner() {
+  final c = context.colors;
+  final fromName = widget.classChangeFrom!.classTypeName;
+  final toName =
+      _selectedClass?.displayName ??
+      widget.classChangeTo?.displayName ??
+      'New class';
+
+  return Container(
+    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+    decoration: BoxDecoration(
+      color: c.brandTint,                                   // was warningText @ 10%
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(color: c.brand.withOpacity(0.30)), // was warningText @ 30%
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Icon(Icons.info_outline_rounded, size: 18, color: c.brand),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(fromName,
+                      style: TextStyle(
+                          fontSize: 13, height: 1.35,
+                          fontWeight: FontWeight.w500, color: c.brand)),
+                  Icon(Icons.arrow_forward_rounded, size: 14, color: c.brand),
+                  Text(toName,
+                      style: TextStyle(
+                          fontSize: 13, height: 1.35,
+                          fontWeight: FontWeight.w500, color: c.brand)),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Properties unique to the old class will be cleared on save.',
+                style: TextStyle(
+                    fontSize: 12, height: 1.4, fontWeight: FontWeight.w500,
+                    color: c.brand.withOpacity(0.9)),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
 
   Widget _topLabel(String label, {required bool required}) {
     return Padding(
@@ -553,7 +635,11 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
                     : const Icon(Icons.check_circle_rounded, size: 20),
             label: Text(
               service.isLoading
-                  ? 'Creating...'
+                  ? (widget.classChangeFrom != null
+                      ? 'Saving...'
+                      : 'Creating...')
+                  : widget.classChangeFrom != null
+                  ? 'Save Changes' // <-- ADDED
                   : widget.copyFrom != null
                   ? 'Make a Copy'
                   : 'Create Object',
@@ -640,6 +726,7 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
       _selectedFile = null;
       _selectedFileName = null;
       _isLoadingClasses = true;
+      _availableTemplates = []; // Clear templates when switching types
     });
 
     // ── NEW: reset the "Make a Copy" prefill flag when switching types.
@@ -656,8 +743,13 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
       setState(() => _selectedClass = only);
       await service.fetchClassProperties(typeId, only.id);
       if (!mounted || _selectedClass?.id != only.id) return;
-      setState(() => _localProperties = List.from(service.classProperties));
-      if (widget.copyFrom != null) unawaited(_applyCopyPrefill());
+      setState(() {
+        _localProperties = List.from(service.classProperties);
+        _computeCarryOverProps();
+      });
+      if (widget.copyFrom != null || widget.classChangeFrom != null) {
+        unawaited(_applyCopyPrefill());
+      }
     }
 
     if (mounted) setState(() => _isLoadingClasses = false);
@@ -682,6 +774,7 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
       _formValues.clear();
       _selectedLookupItems.clear();
       _fieldFilled.clear();
+      _availableTemplates = []; // Clear old templates when switching classes
       if (widget.scannedFile == null && widget.copyFrom == null) {
         _selectedFile = null;
         _selectedFileName = null;
@@ -702,10 +795,50 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
 
     setState(() {
       _localProperties = List.from(service.classProperties);
+      _computeCarryOverProps();
     });
+
+    // Load templates for documents
+    if (_currentObjectType.isDocument) {
+      unawaited(_loadTemplates());
+    }
+
     // ── NEW: prefill once we know the target class's property set.
-    if (widget.copyFrom != null) {
+    if (widget.copyFrom != null || widget.classChangeFrom != null) {
       unawaited(_applyCopyPrefill());
+    }
+  }
+
+  /// Returns a specific icon based on the file extension
+  IconData _getFileIcon(String? fileName) {
+    if (fileName == null || fileName.isEmpty)
+      return Icons.insert_drive_file_rounded;
+
+    final ext = fileName.split('.').last.toLowerCase();
+    switch (ext) {
+      case 'pdf':
+        return Icons.picture_as_pdf_rounded;
+      case 'doc':
+      case 'docx':
+        return Icons.description_rounded;
+      case 'xls':
+      case 'xlsx':
+      case 'csv':
+        return Icons.table_chart_rounded;
+      case 'png':
+      case 'jpg':
+      case 'jpeg':
+      case 'gif':
+      case 'webp':
+        return Icons.image_rounded;
+      case 'zip':
+      case 'rar':
+      case '7z':
+        return Icons.folder_zip_rounded;
+      case 'txt':
+        return Icons.text_snippet_rounded;
+      default:
+        return Icons.insert_drive_file_rounded;
     }
   }
 
@@ -1525,6 +1658,227 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
     );
   }
 
+    // ---------- Carry-over section ----------
+
+  String _carryLabel(Map<String, dynamic> m) =>
+      (m['propName'] ??
+              m['propertyName'] ??
+              m['name'] ??
+              m['title'] ??
+              'Property')
+          .toString()
+          .trim();
+
+  String _carryValue(Map<String, dynamic> m) =>
+      (m['displayValue'] ?? m['title'] ?? m['name'] ?? m['value'] ?? '')
+          .toString()
+          .trim();
+
+  /// Display-only view of [_carryOverProps]. Does NOT affect what is saved.
+  ///  • drops empty values
+  ///  • drops rows that duplicate the Name field
+  ///  • merges DD / MM / YYYY into a single "Date" row
+  List<_CarryRow> _carryOverDisplayRows() {
+    final nameValue = (_formValues[0] ?? '').toString().trim().toLowerCase();
+
+    final rows = <_CarryRow>[];
+    final dateParts = <String, String>{};
+    int? dateInsertAt;
+
+    for (final m in _carryOverProps) {
+      final label = _carryLabel(m);
+      final value = _carryValue(m);
+      if (value.isEmpty) continue;
+      if (nameValue.isNotEmpty && value.toLowerCase() == nameValue) continue;
+
+      final key = label.toUpperCase();
+      if (key == 'DD' || key == 'MM' || key == 'YYYY') {
+        dateParts[key] = value;
+        dateInsertAt ??= rows.length;
+        continue;
+      }
+      rows.add((label: label, value: value));
+    }
+
+    if (dateParts.length == 3) {
+      final monthRaw = dateParts['MM']!;
+      final monthIdx = int.tryParse(monthRaw);
+      final month =
+          (monthIdx != null && monthIdx >= 1 && monthIdx <= 12)
+              ? _monthShort[monthIdx - 1]
+              : monthRaw;
+      rows.insert(dateInsertAt!, (
+        label: 'Date',
+        value: '${dateParts['DD']} $month ${dateParts['YYYY']}',
+      ));
+    } else {
+      // Incomplete trio — show whatever we have as normal rows.
+      for (final e in dateParts.entries) {
+        rows.add((label: e.key, value: e.value));
+      }
+    }
+    return rows;
+  }
+
+  Widget _carryOverSection() {
+    final c = context.colors;
+    final rows = _carryOverDisplayRows();
+    if (rows.isEmpty) return const SizedBox.shrink();
+
+    final hasMore = rows.length > _carryOverPreviewCount;
+    final shown =
+        _carryOverExpanded ? rows : rows.take(_carryOverPreviewCount).toList();
+    final fromClass = widget.classChangeFrom?.classTypeName ?? 'previous class';
+
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // ── Header ──
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: c.brandTint,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(
+                    Icons.move_down_rounded,
+                    size: 16,
+                    color: c.brand,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Carried over',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: c.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        'From $fromClass',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: c.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: c.brandTint,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    '${rows.length}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: c.brand,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // ── Rows ──
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeInOut,
+            alignment: Alignment.topCenter,
+            child: Column(
+              children: [
+                for (final r in shown) ...[
+                  Divider(height: 1, thickness: 1, color: c.divider),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          width: double.infinity,
+                          child: Text(
+                            r.label,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.textSecondary,
+                              letterSpacing: 0.2,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          r.value,
+                          style: TextStyle(
+                            fontSize: 14,
+                            height: 1.4,
+                            fontWeight: FontWeight.w500,
+                            color: c.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          // ── Show more / less ──
+          if (hasMore) ...[
+            Divider(height: 1, thickness: 1, color: c.divider),
+            InkWell(
+              onTap:
+                  () => setState(
+                    () => _carryOverExpanded = !_carryOverExpanded,
+                  ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                child: Center(
+                  child: Text(
+                    _carryOverExpanded
+                        ? 'Show less'
+                        : 'Show ${rows.length - _carryOverPreviewCount} more',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: c.brand,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
     if (isError) {
@@ -1882,7 +2236,7 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
 
   Future<void> _applyCopyPrefill() async {
     if (_copyPrefillApplied) return;
-    final src = widget.copyFrom;
+    final src = widget.copyFrom ?? widget.classChangeFrom;
     if (src == null) return;
     _copyPrefillApplied = true;
 
@@ -1892,6 +2246,8 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
       List<Map<String, dynamic>> raw;
       if (widget.copyFromPrefetchedProps != null) {
         raw = widget.copyFromPrefetchedProps!;
+      } else if (widget.classChangeFromProps != null) {
+        raw = widget.classChangeFromProps!;
       } else {
         final objectIdInt = int.tryParse(src.displayId) ?? src.id;
         try {
@@ -1976,12 +2332,18 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
           final originalTitle =
               (srcProps[0]?['value'] ??
                       srcProps[0]?['displayValue'] ??
-                      widget.copyFrom!.title)
+                      src.title)
                   .toString()
                   .trim();
-          final newTitle =
-              originalTitle.isEmpty ? 'Copy' : 'Copy of $originalTitle';
-          _formValues[0] = newTitle;
+
+          if (widget.copyFrom != null) {
+            final newTitle =
+                originalTitle.isEmpty ? 'Copy' : 'Copy of $originalTitle';
+            _formValues[0] = newTitle;
+          } else {
+            // Class change — keep the original title
+            _formValues[0] = originalTitle;
+          }
           _fieldFilled[0] = true;
         }
         _formRebuildToken++;
@@ -2007,7 +2369,7 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
           );
         }
       }
-      await _prefillSourceFile();
+      //await _prefillSourceFile();
     } finally {
       // Flip the pending flag regardless of how we exited — success, early
       // return, or thrown error. Never trap the user on the spinner.
@@ -2163,6 +2525,38 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
     return null;
   }
 
+  /// Non-empty source-class props that aren't part of the target class.
+/// Filtered against `_localProperties` so we never duplicate a field
+/// that the new class already declares (by id or by title).
+void _computeCarryOverProps() {
+  final src = widget.classChangeCarryOverProps;
+  if (src == null || src.isEmpty) {
+    _carryOverProps = [];
+    return;
+  }
+
+  final newIds = _localProperties.map((p) => p.id).toSet();
+  final newNames =
+      _localProperties.map((p) => p.title.toLowerCase().trim()).toSet();
+
+  _carryOverProps = src.where((m) {
+    final id =
+        (m['id'] as num?)?.toInt() ??
+        (m['propId'] as num?)?.toInt() ??
+        (m['propertyId'] as num?)?.toInt();
+    if (id != null && (id == 0 || id == 100 || newIds.contains(id))) {
+      return false;
+    }
+    final name =
+        ((m['propName'] ?? m['propertyName'] ?? m['name'] ?? m['title'])
+                as String?)
+            ?.toLowerCase()
+            .trim();
+    if (name != null && newNames.contains(name)) return false;
+    return true;
+  }).toList();
+}
+
   /// Downloads the source object's first file and loads it into the form
   /// as if the user had picked it, so the normal upload flow runs on submit.
   Future<void> _prefillSourceFile() async {
@@ -2228,6 +2622,50 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
     }
   }
 
+  // ── TEMPLATES ──────────────────────────────────────────────────────────────
+
+  /// Fetches the available quick templates for the currently selected class.
+  /// (Assuming your MFilesService has a method to get templates for a class.
+  /// If not, you will need to implement the endpoint call here).
+  Future<void> _loadTemplates() async {
+    if (!_currentObjectType.isDocument || _selectedClass == null) return;
+
+    final service = context.read<MFilesService>();
+    try {
+      final templates = await service.fetchTemplatesForClass(
+        classId: _selectedClass!.id, // <-- Removed objectTypeId
+      );
+
+      if (mounted && _selectedClass?.id == _selectedClass?.id) {
+        setState(() {
+          _availableTemplates = templates;
+        });
+      }
+    } catch (e) {
+      debugPrint('⚠️ Failed to load templates: $e');
+    }
+  }
+
+  /// Opens the TemplateFormScreen for the selected template.
+  void _openTemplate(Map<String, dynamic> template) {
+    if (_selectedClass == null) return;
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder:
+            (_) => TemplateFormScreen(
+              classId: _selectedClass!.id,
+              className: _selectedClass!.displayName,
+              templateObjectId: (template['id'] as num?)?.toInt() ?? 0,
+              templateTitle: template['title']?.toString() ?? 'Template',
+              objectTypeId: _currentObjectType.id,
+              linkTarget: widget.linkTarget,
+            ),
+      ),
+    );
+  }
+
   // ── SUBMIT ────────────────────────────────────────────────────────────────
 
   Future<void> _submitForm() async {
@@ -2283,7 +2721,7 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
     }
 
     String? uploadId;
-    if (_currentObjectType.isDocument) {
+    if (_currentObjectType.isDocument && widget.classChangeTo == null) {
       if (_selectedFile == null) {
         _showSnackBar(
           'Please select a file for document objects',
@@ -2362,6 +2800,102 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
       );
     }
 
+    // ── CHANGE CLASS FLOW ────────────────────────────────────────────────
+    if (widget.classChangeFrom != null && widget.classChangeTo != null) {
+      final displayIdInt =
+          int.tryParse(widget.classChangeFrom!.displayId) ??
+          widget.classChangeFrom!.id;
+
+      // 1. Force-add the new Class property (ID 100)
+      if (!properties.any((p) => p.propId == 100)) {
+        properties.add(
+          PropertyValueRequest(
+            propId: 100,
+            value: widget.classChangeTo!.id.toString(),
+            propertyType: 'MFDatatypeLookup',
+          ),
+        );
+      }
+
+      // 2. Force-add the Title property (ID 0)
+      if (!properties.any((p) => p.propId == 0) &&
+          widget.classChangeFrom!.title.isNotEmpty) {
+        properties.add(
+          PropertyValueRequest(
+            propId: 0,
+            value: widget.classChangeFrom!.title,
+            propertyType: 'MFDatatypeText',
+          ),
+        );
+      }
+
+      // ── NEW: preserve non-empty props from the old class that the new class
+      //    does not declare. Skip if any of these ids are already present.
+      final existingIds = properties.map((p) => p.propId).toSet();
+      for (final m in _carryOverProps) {
+        final id =
+            (m['id'] as num?)?.toInt() ??
+            (m['propId'] as num?)?.toInt() ??
+            (m['propertyId'] as num?)?.toInt();
+        if (id == null || existingIds.contains(id)) continue;
+
+        dynamic value = m['value'] ?? m['displayValue'];
+        if (value is Map) {
+          value = value['id'] ?? value['itemId'] ?? value['value'];
+        }
+        if (value is List) {
+          value = value
+              .map((e) => e is Map ? (e['id'] ?? e['value']) : e)
+              .where((e) => e != null)
+              .join(',');
+        }
+
+        properties.add(
+          PropertyValueRequest(
+            propId: id,
+            value: value,
+            propertyType:
+                (m['propertyType'] ?? m['datatype'] ?? 'MFDatatypeText').toString(),
+          ),
+        );
+      }
+
+      final ok = await service.changeObjectClass(
+        objectId: displayIdInt,
+        objectTypeId: widget.classChangeFrom!.objectTypeId,
+        oldClassId: widget.classChangeFrom!.classId,
+        newClassId: widget.classChangeTo!.id,
+        props:
+            properties.where((p) => p.propId != 100 && p.propId != 0).map((
+              property,
+            ) {
+              dynamic val = property.value;
+
+              // Safely convert Lists (like Multi-Select Lookups) to comma-separated strings
+              if (val is List) val = val.map((x) => x.toString()).join(',');
+
+              return {
+                'id': property.propId, // ✅ Fixed
+                'value': val,
+                'datatype': property.propertyType, // ✅ Fixed
+              };
+            }).toList(),
+      );
+
+      if (!mounted) return;
+
+      if (ok) {
+        _showSnackBar('Class changed successfully!');
+        Navigator.pop(context, true); // <-- Returns true to trigger refresh
+      } else {
+        _showSnackBar(
+          'Failed to change class: ${service.error}',
+          isError: true,
+        );
+      }
+      return; // <-- Important: exit early
+    }
+
     final ObjectCreationResult result;
 
     if (widget.linkTarget != null) {
@@ -2418,64 +2952,66 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
         String displayValue = _resolveQuickCreateDisplayValue();
 
         if (result.objectId != null) {
-        // Give the backend a moment to index the new object, then retry a
-        // couple of times — creating and immediately fetching can return an
-        // empty list while M-Files is still catching up.
-        List<Map<String, dynamic>> fetched = [];
-        for (int attempt = 0; attempt < 3; attempt++) {
-          if (attempt > 0) {
-            await Future.delayed(Duration(milliseconds: 400 + attempt * 300));
-            if (!mounted) return;
-          }
-          try {
-            fetched = await service.fetchObjectViewProps(
-              objectId: result.objectId!,
-              objectTypeId: _currentObjectType.id,
-            );
-            if (fetched.isNotEmpty) break;
-          } catch (e) {
-            debugPrint('⚠️ Quick-create fetch attempt ${attempt + 1} failed: $e');
-          }
-        }
-
-        if (fetched.isNotEmpty) {
-          // Title is id 0. Tolerate different key spellings across endpoints.
-          Map<String, dynamic> titleEntry = {};
-          for (final m in fetched) {
-            final id =
-                (m['id'] as num?)?.toInt() ??
-                (m['propId'] as num?)?.toInt() ??
-                (m['propertyId'] as num?)?.toInt() ??
-                (m['PropertyId'] as num?)?.toInt();
-            if (id == 0) {
-              titleEntry = m;
-              break;
+          // Give the backend a moment to index the new object, then retry a
+          // couple of times — creating and immediately fetching can return an
+          // empty list while M-Files is still catching up.
+          List<Map<String, dynamic>> fetched = [];
+          for (int attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) {
+              await Future.delayed(Duration(milliseconds: 400 + attempt * 300));
+              if (!mounted) return;
+            }
+            try {
+              fetched = await service.fetchObjectViewProps(
+                objectId: result.objectId!,
+                objectTypeId: _currentObjectType.id,
+              );
+              if (fetched.isNotEmpty) break;
+            } catch (e) {
+              debugPrint(
+                '⚠️ Quick-create fetch attempt ${attempt + 1} failed: $e',
+              );
             }
           }
 
-          final actualTitle =
-              (titleEntry['displayValue'] ??
-                      titleEntry['value'] ??
-                      titleEntry['title'] ??
-                      titleEntry['name'] ??
-                      '')
-                  .toString()
-                  .trim();
+          if (fetched.isNotEmpty) {
+            // Title is id 0. Tolerate different key spellings across endpoints.
+            Map<String, dynamic> titleEntry = {};
+            for (final m in fetched) {
+              final id =
+                  (m['id'] as num?)?.toInt() ??
+                  (m['propId'] as num?)?.toInt() ??
+                  (m['propertyId'] as num?)?.toInt() ??
+                  (m['PropertyId'] as num?)?.toInt();
+              if (id == 0) {
+                titleEntry = m;
+                break;
+              }
+            }
 
-          debugPrint(
-            '🔍 Quick-create: fetched ${fetched.length} props, '
-            'titleEntry=$titleEntry, actualTitle="$actualTitle"',
-          );
+            final actualTitle =
+                (titleEntry['displayValue'] ??
+                        titleEntry['value'] ??
+                        titleEntry['title'] ??
+                        titleEntry['name'] ??
+                        '')
+                    .toString()
+                    .trim();
 
-          if (actualTitle.isNotEmpty) displayValue = actualTitle;
-        } else {
-          debugPrint(
-            '⚠️ Quick-create: all fetch attempts returned empty for '
-            'objectId=${result.objectId}, '
-            'objectTypeId=${_currentObjectType.id}',
-          );
+            debugPrint(
+              '🔍 Quick-create: fetched ${fetched.length} props, '
+              'titleEntry=$titleEntry, actualTitle="$actualTitle"',
+            );
+
+            if (actualTitle.isNotEmpty) displayValue = actualTitle;
+          } else {
+            debugPrint(
+              '⚠️ Quick-create: all fetch attempts returned empty for '
+              'objectId=${result.objectId}, '
+              'objectTypeId=${_currentObjectType.id}',
+            );
+          }
         }
-      }
 
         if (!mounted) return;
         Navigator.pop(
@@ -2537,6 +3073,8 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
               Text(
                 widget.linkTarget != null
                     ? 'Create & Link ${_currentObjectType.displayName}'
+                    : widget.classChangeFrom != null
+                    ? 'Change Class'
                     : widget.copyFrom != null
                     ? 'Copy ${_currentObjectType.displayName}'
                     : 'Create ${_currentObjectType.displayName}',
@@ -2548,7 +3086,14 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
                   color: Colors.white,
                 ),
               ),
-              if (widget.copyFrom != null)
+              if (widget.classChangeFrom != null) // <-- ADDED
+                Text(
+                  'From ${widget.classChangeFrom!.classTypeName} to ${_selectedClass?.displayName ?? ""}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: Colors.white70),
+                )
+              else if (widget.copyFrom != null)
                 Text(
                   'From "${widget.copyFrom!.title}"',
                   maxLines: 4,
@@ -2603,389 +3148,621 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
                           keyboardDismissBehavior:
                               ScrollViewKeyboardDismissBehavior.onDrag,
                           children: [
-                            // ── Header card with object type switcher ──
-                            _card(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              'Object Type',
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w600,
-                                                color:
-                                                    context.colors.textTertiary,
-                                                letterSpacing: 0.8,
+                            // ── Header card ──
+                            if (widget.classChangeFrom != null)
+                              _classChangeBanner()
+                            else
+                              // ── Standard Header card with object type switcher ──
+                              _card(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'Object Type',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color:
+                                                      context
+                                                          .colors
+                                                          .textTertiary,
+                                                  letterSpacing: 0.8,
+                                                ),
                                               ),
-                                            ),
-                                            const SizedBox(height: 4),
-                                            GestureDetector(
-                                              onTap:
-                                                  widget.isQuickCreate
-                                                      ? null
-                                                      : () async {
-                                                        final result = await _showSearchableDropdown<
-                                                          VaultObjectType
-                                                        >(
-                                                          title:
-                                                              'Select Object Type',
-                                                          items:
-                                                              service
-                                                                  .objectTypes,
-                                                          labelOf:
-                                                              (t) =>
-                                                                  t.displayName,
-                                                          selected:
-                                                              _currentObjectType,
-                                                        );
-                                                        if (result != null &&
-                                                            result.id !=
-                                                                _currentObjectType
-                                                                    .id) {
-                                                          await _onObjectTypeChanged(
-                                                            result,
+                                              const SizedBox(height: 4),
+                                              GestureDetector(
+                                                onTap:
+                                                    widget.isQuickCreate
+                                                        ? null
+                                                        : () async {
+                                                          final result = await _showSearchableDropdown<
+                                                            VaultObjectType
+                                                          >(
+                                                            title:
+                                                                'Select Object Type',
+                                                            items:
+                                                                service
+                                                                    .objectTypes,
+                                                            labelOf:
+                                                                (t) =>
+                                                                    t.displayName,
+                                                            selected:
+                                                                _currentObjectType,
                                                           );
-                                                        }
-                                                      },
-                                              child: Row(
-                                                children: [
-                                                  Expanded( // 2. Wrap the Text in Expanded
-                                                    child: Text(
-                                                      'Create ${_currentObjectType.displayName}',
-                                                      maxLines: 1, // 3. Restrict to one line
-                                                      overflow: TextOverflow.ellipsis, // 4. Add ellipsis
-                                                      style: TextStyle(
-                                                        fontSize: 16,
-                                                        fontWeight: FontWeight.w800,
-                                                        color: context.colors.textPrimary,
-                                                        letterSpacing: 0.2,
+                                                          if (result != null &&
+                                                              result.id !=
+                                                                  _currentObjectType
+                                                                      .id) {
+                                                            await _onObjectTypeChanged(
+                                                              result,
+                                                            );
+                                                          }
+                                                        },
+                                                child: Row(
+                                                  children: [
+                                                    Expanded(
+                                                      // 2. Wrap the Text in Expanded
+                                                      child: Text(
+                                                        'Create ${_currentObjectType.displayName}',
+                                                        maxLines:
+                                                            1, // 3. Restrict to one line
+                                                        overflow:
+                                                            TextOverflow
+                                                                .ellipsis, // 4. Add ellipsis
+                                                        style: TextStyle(
+                                                          fontSize: 16,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          color:
+                                                              context
+                                                                  .colors
+                                                                  .textPrimary,
+                                                          letterSpacing: 0.2,
+                                                        ),
                                                       ),
                                                     ),
-                                                  ),
-                                                  if (!widget
-                                                      .isQuickCreate) ...[
-                                                    const SizedBox(width: 6),
-                                                    Container(
-                                                      padding:
-                                                          const EdgeInsets.symmetric(
-                                                            horizontal: 6,
-                                                            vertical: 3,
-                                                          ),
-                                                      decoration: BoxDecoration(
-                                                        color:
-                                                            context
-                                                                .colors
-                                                                .brandTint,
-                                                        borderRadius:
-                                                            BorderRadius.circular(
-                                                              6,
+                                                    if (!widget
+                                                        .isQuickCreate) ...[
+                                                      const SizedBox(width: 6),
+                                                      Container(
+                                                        padding:
+                                                            const EdgeInsets.symmetric(
+                                                              horizontal: 6,
+                                                              vertical: 3,
                                                             ),
-                                                      ),
-                                                      child: Row(
-                                                        mainAxisSize:
-                                                            MainAxisSize.min,
-                                                        children: [
-                                                          Text(
-                                                            'Change',
-                                                            style: TextStyle(
-                                                              fontSize: 10,
-                                                              fontWeight:
-                                                                  FontWeight
-                                                                      .w700,
+                                                        decoration: BoxDecoration(
+                                                          color:
+                                                              context
+                                                                  .colors
+                                                                  .brandTint,
+                                                          borderRadius:
+                                                              BorderRadius.circular(
+                                                                6,
+                                                              ),
+                                                        ),
+                                                        child: Row(
+                                                          mainAxisSize:
+                                                              MainAxisSize.min,
+                                                          children: [
+                                                            Text(
+                                                              'Change',
+                                                              style: TextStyle(
+                                                                fontSize: 10,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w700,
+                                                                color:
+                                                                    context
+                                                                        .colors
+                                                                        .brand,
+                                                              ),
+                                                            ),
+                                                            const SizedBox(
+                                                              width: 2,
+                                                            ),
+                                                            Icon(
+                                                              Icons
+                                                                  .swap_horiz_rounded,
+                                                              size: 12,
                                                               color:
                                                                   context
                                                                       .colors
                                                                       .brand,
                                                             ),
-                                                          ),
-                                                          const SizedBox(
-                                                            width: 2,
-                                                          ),
-                                                          Icon(
-                                                            Icons
-                                                                .swap_horiz_rounded,
-                                                            size: 12,
-                                                            color:
-                                                                context
-                                                                    .colors
-                                                                    .brand,
-                                                          ),
-                                                        ],
+                                                          ],
+                                                        ),
                                                       ),
-                                                    ),
+                                                    ],
                                                   ],
-                                                ],
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    _selectedClass != null
-                                        ? 'Class: ${_selectedClass!.displayName}'
-                                        : 'Select a class to continue',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: context.colors.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-
-                            // ── Class selector ──
-                            _card(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (_isLoadingClasses)
-                                    Column(
-                                      children: [
-                                        LinearProgressIndicator(
-                                          minHeight: 3,
-                                          backgroundColor: Color(0xFFE8EEF5),
-                                          valueColor:
-                                              AlwaysStoppedAnimation<Color>(
-                                                context.colors.brand,
-                                              ),
-                                        ),
-                                        const SizedBox(height: 8),
-                                        Text(
-                                          'Loading classes...',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: context.colors.textSecondary,
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  else
-                                    _fieldShell(
-                                      label: 'Class',
-                                      required: false,
-                                      field: GestureDetector(
-                                        onTap: () async {
-                                          final result = await _pickClass(
-                                            service,
-                                          );
-                                          if (result != null)
-                                            _onClassSelected(result);
-                                        },
-                                        child: AnimatedContainer(
-                                          duration: const Duration(
-                                            milliseconds: 200,
-                                          ),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 14,
-                                            vertical: 14,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color:
-                                                _selectedClass != null
-                                                    ? context.colors.brandTint
-                                                    : context
-                                                        .colors
-                                                        .surfaceSunken,
-                                            borderRadius: BorderRadius.circular(
-                                              12,
-                                            ),
-                                            border: Border.all(
-                                              color:
-                                                  _selectedClass != null
-                                                      ? context.colors.brand
-                                                      : context.colors.border,
-                                              width:
-                                                  _selectedClass != null
-                                                      ? 1.5
-                                                      : 1,
-                                            ),
-                                          ),
-                                          child: Row(
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  _selectedClass?.displayName ??
-                                                      'Tap to select class',
-                                                  style: _inputStyle.copyWith(
-                                                    color:
-                                                        _selectedClass != null
-                                                            ? context
-                                                                .colors
-                                                                .textPrimary
-                                                            : context
-                                                                .colors
-                                                                .textTertiary,
-                                                    fontWeight:
-                                                        _selectedClass != null
-                                                            ? FontWeight.w500
-                                                            : FontWeight.w400,
-                                                  ),
                                                 ),
                                               ),
-                                              if (_selectedClass != null)
-                                                Icon(
-                                                  Icons.check_circle_rounded,
-                                                  color: context.colors.brand,
-                                                  size: 18,
-                                                )
-                                              else
-                                                Icon(
-                                                  Icons.keyboard_arrow_down,
-                                                  color:
-                                                      context
-                                                          .colors
-                                                          .textTertiary,
-                                                  size: 20,
-                                                ),
                                             ],
                                           ),
                                         ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      _selectedClass != null
+                                          ? 'Class: ${_selectedClass!.displayName}'
+                                          : 'Select a class to continue',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: context.colors.textSecondary,
                                       ),
                                     ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-
                             const SizedBox(height: 16),
+
+                            // ── Class selector ──
+                            if (widget.classChangeTo == null) ...[
+                              _card(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (_isLoadingClasses)
+                                      Column(
+                                        children: [
+                                          LinearProgressIndicator(
+                                            minHeight: 3,
+                                            backgroundColor: Color(0xFFE8EEF5),
+                                            valueColor:
+                                                AlwaysStoppedAnimation<Color>(
+                                                  context.colors.brand,
+                                                ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            'Loading classes...',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color:
+                                                  context.colors.textSecondary,
+                                            ),
+                                          ),
+                                        ],
+                                      )
+                                    else
+                                      _fieldShell(
+                                        label: 'Class',
+                                        required: false,
+                                        field: GestureDetector(
+                                          onTap: () async {
+                                            final result = await _pickClass(
+                                              service,
+                                            );
+                                            if (result != null)
+                                              _onClassSelected(result);
+                                          },
+                                          child: AnimatedContainer(
+                                            duration: const Duration(
+                                              milliseconds: 200,
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 14,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color:
+                                                  _selectedClass != null
+                                                      ? context.colors.brandTint
+                                                      : context
+                                                          .colors
+                                                          .surfaceSunken,
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              border: Border.all(
+                                                color:
+                                                    _selectedClass != null
+                                                        ? context.colors.brand
+                                                        : context.colors.border,
+                                                width:
+                                                    _selectedClass != null
+                                                        ? 1.5
+                                                        : 1,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    _selectedClass
+                                                            ?.displayName ??
+                                                        'Tap to select class',
+                                                    style: _inputStyle.copyWith(
+                                                      color:
+                                                          _selectedClass != null
+                                                              ? context
+                                                                  .colors
+                                                                  .textPrimary
+                                                              : context
+                                                                  .colors
+                                                                  .textTertiary,
+                                                      fontWeight:
+                                                          _selectedClass != null
+                                                              ? FontWeight.w500
+                                                              : FontWeight.w400,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (_selectedClass != null)
+                                                  Icon(
+                                                    Icons.check_circle_rounded,
+                                                    color: context.colors.brand,
+                                                    size: 18,
+                                                  )
+                                                else
+                                                  Icon(
+                                                    Icons.keyboard_arrow_down,
+                                                    color:
+                                                        context
+                                                            .colors
+                                                            .textTertiary,
+                                                    size: 20,
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                            ],                           
 
                             // ── File upload (documents only) ──
                             if (_selectedClass != null &&
+                                widget.classChangeTo == null &&
                                 _currentObjectType.isDocument) ...[
                               _card(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    _sectionHeader(
+                                    // Modern Header
+                                    Text(
                                       'File Upload',
-                                      subtitle:
-                                          isScannedDocument
-                                              ? 'Scanned document attached.'
-                                              : 'Attach the document file.',
-                                    ),
-                                    const SizedBox(height: 14),
-                                    _topLabel('File', required: true),
-                                    AnimatedContainer(
-                                      duration: const Duration(
-                                        milliseconds: 200,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w800,
+                                        color: context.colors.textPrimary,
+                                        letterSpacing: -0.2,
                                       ),
-                                      padding: const EdgeInsets.all(14),
-                                      decoration: BoxDecoration(
-                                        color:
-                                            _selectedFile != null
-                                                ? context.colors.brandTint
-                                                : context.colors.surfaceSunken,
-                                        borderRadius: BorderRadius.circular(12),
-                                        border: Border.all(
+                                    ),
+                                    const SizedBox(height: 12),
+
+                                    // ── Upload Zone ──
+                                    InkWell(
+                                      onTap: _pickFile,
+                                      borderRadius: BorderRadius.circular(16),
+                                      child: AnimatedContainer(
+                                        duration: const Duration(
+                                          milliseconds: 250,
+                                        ),
+                                        curve: Curves.easeOutCubic,
+                                        width: double.infinity,
+                                        padding: EdgeInsets.symmetric(
+                                          vertical:
+                                              _selectedFile == null ? 24 : 12,
+                                          horizontal: 16,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          // Removed the blue highlight (brandTint) for a neutral look
                                           color:
                                               _selectedFile != null
-                                                  ? context.colors.brand
-                                                  : context.colors.border,
-                                          width:
-                                              _selectedFile != null ? 1.5 : 1,
-                                        ),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            _selectedFile != null
-                                                ? Icons
-                                                    .insert_drive_file_rounded
-                                                : Icons.cloud_upload_outlined,
-                                            color:
-                                                _selectedFile != null
-                                                    ? context.colors.brand
-                                                    : context
-                                                        .colors
-                                                        .textTertiary,
-                                            size: 22,
+                                                  ? context.colors.surfaceSunken
+                                                      .withOpacity(0.3)
+                                                  : context.colors.surfaceSunken
+                                                      .withOpacity(0.5),
+                                          borderRadius: BorderRadius.circular(
+                                            16,
                                           ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  _selectedFileName ??
-                                                      'No file selected',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: _inputStyle.copyWith(
-                                                    color:
-                                                        _selectedFile != null
-                                                            ? context
+                                          border: Border.all(
+                                            // Neutral border instead of blue
+                                            color: context.colors.border,
+                                            width: 1.5,
+                                          ),
+                                        ),
+                                        child:
+                                            _selectedFile == null
+                                                // ── EMPTY STATE ──
+                                                ? Column(
+                                                  children: [
+                                                    Icon(
+                                                      Icons
+                                                          .cloud_upload_outlined,
+                                                      size: 32,
+                                                      color:
+                                                          context.colors.brand,
+                                                    ),
+                                                    const SizedBox(height: 8),
+                                                    Text(
+                                                      'Tap to browse files',
+                                                      style: TextStyle(
+                                                        fontSize: 14,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color:
+                                                            context
                                                                 .colors
-                                                                .textPrimary
-                                                            : context
+                                                                .textPrimary,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 2),
+                                                    Text(
+                                                      'PDF, DOCX, XLSX, etc.',
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        color:
+                                                            context
                                                                 .colors
                                                                 .textTertiary,
-                                                    fontWeight:
-                                                        _selectedFile != null
-                                                            ? FontWeight.w500
-                                                            : FontWeight.w400,
-                                                  ),
-                                                ),
-                                                if (_selectedFile != null) ...[
-                                                  const SizedBox(height: 2),
-                                                  Text(
-                                                    isScannedDocument
-                                                        ? "Scanned document ready"
-                                                        : "Ready to upload",
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      color:
-                                                          context
-                                                              .colors
-                                                              .textSecondary,
+                                                      ),
                                                     ),
-                                                  ),
-                                                ],
-                                              ],
+                                                  ],
+                                                )
+                                                // ── FILLED STATE ──
+                                                : Row(
+                                                  children: [
+                                                    Container(
+                                                      padding:
+                                                          const EdgeInsets.all(
+                                                            8,
+                                                          ),
+                                                      decoration: BoxDecoration(
+                                                        // White background for the icon to pop
+                                                        color:
+                                                            context
+                                                                .colors
+                                                                .surfaceElevated,
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                              10,
+                                                            ),
+                                                        border: Border.all(
+                                                          color:
+                                                              context
+                                                                  .colors
+                                                                  .divider,
+                                                        ),
+                                                      ),
+                                                      child: Icon(
+                                                        // Dynamically resolve the icon based on extension
+                                                        _getFileIcon(
+                                                          _selectedFileName,
+                                                        ),
+                                                        color:
+                                                            context
+                                                                .colors
+                                                                .brand,
+                                                        size: 20,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 12),
+                                                    Expanded(
+                                                      child: Column(
+                                                        crossAxisAlignment:
+                                                            CrossAxisAlignment
+                                                                .start,
+                                                        children: [
+                                                          Text(
+                                                            _selectedFileName ??
+                                                                'File selected',
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 14,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w600,
+                                                              color:
+                                                                  context
+                                                                      .colors
+                                                                      .textPrimary,
+                                                            ),
+                                                          ),
+                                                          const SizedBox(
+                                                            height: 2,
+                                                          ),
+                                                          Row(
+                                                            children: [
+                                                              Icon(
+                                                                Icons
+                                                                    .check_circle,
+                                                                size: 14,
+                                                                color:
+                                                                    context
+                                                                        .colors
+                                                                        .textTertiary, // Neutral color
+                                                              ),
+                                                              const SizedBox(
+                                                                width: 4,
+                                                              ),
+                                                              Text(
+                                                                isScannedDocument
+                                                                    ? "Scanned & ready"
+                                                                    : "Ready to upload",
+                                                                style: TextStyle(
+                                                                  fontSize: 11,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w500,
+                                                                  color:
+                                                                      context
+                                                                          .colors
+                                                                          .textSecondary, // Neutral color
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                    IconButton(
+                                                      icon: Icon(
+                                                        Icons.close,
+                                                        color:
+                                                            context
+                                                                .colors
+                                                                .textTertiary,
+                                                        size: 18,
+                                                      ),
+                                                      onPressed:
+                                                          () => setState(() {
+                                                            _selectedFile =
+                                                                null;
+                                                            _selectedFileName =
+                                                                null;
+                                                          }),
+                                                    ),
+                                                  ],
+                                                ),
+                                      ),
+                                    ),
+
+                                    _requiredHint(
+                                      _submitAttempted && _selectedFile == null,
+                                    ),
+
+                                    // ── Quick Templates ──
+                                    if (_availableTemplates.isNotEmpty) ...[
+                                      const SizedBox(height: 24),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Divider(
+                                              color: context.colors.divider,
                                             ),
                                           ),
-                                          const SizedBox(width: 12),
-                                          ElevatedButton.icon(
-                                            onPressed: _pickFile,
-                                            icon: const Icon(
-                                              Icons.folder_open_rounded,
-                                              size: 16,
+                                          Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
                                             ),
-                                            label: const Text('Browse'),
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor:
-                                                  context.colors.brand,
-                                              foregroundColor: Colors.white,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 16,
-                                                    vertical: 12,
-                                                  ),
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
+                                            child: Text(
+                                              'OR CREATE FROM A TEMPLATE',
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w700,
+                                                color:
+                                                    context.colors.textTertiary,
+                                                letterSpacing: 0.8,
                                               ),
-                                              elevation: 0,
+                                            ),
+                                          ),
+                                          Expanded(
+                                            child: Divider(
+                                              color: context.colors.divider,
                                             ),
                                           ),
                                         ],
                                       ),
-                                    ),
-                                    _requiredHint(
-                                      _submitAttempted && _selectedFile == null,
-                                    ),
+                                      const SizedBox(height: 16),
+                                      ..._availableTemplates.map(
+                                        (tpl) => Padding(
+                                          padding: const EdgeInsets.only(
+                                            bottom: 10,
+                                          ),
+                                          child: InkWell(
+                                            onTap: () => _openTemplate(tpl),
+                                            borderRadius: BorderRadius.circular(
+                                              12,
+                                            ),
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 16,
+                                                    vertical: 14,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    context
+                                                        .colors
+                                                        .surfaceElevated,
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
+                                                border: Border.all(
+                                                  color: context.colors.border,
+                                                ),
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: context.colors.shadow
+                                                        .withOpacity(0.02),
+                                                    blurRadius: 4,
+                                                    offset: const Offset(0, 2),
+                                                  ),
+                                                ],
+                                              ),
+                                              child: Row(
+                                                children: [
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.all(8),
+                                                    decoration: BoxDecoration(
+                                                      color:
+                                                          context
+                                                              .colors
+                                                              .brandTint,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            8,
+                                                          ),
+                                                    ),
+                                                    child: Icon(
+                                                      Icons
+                                                          .description_outlined,
+                                                      size: 18,
+                                                      color:
+                                                          context.colors.brand,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 12),
+                                                  Expanded(
+                                                    child: Text(
+                                                      tpl['title']
+                                                              ?.toString() ??
+                                                          'Template',
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 13.5,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color:
+                                                            context
+                                                                .colors
+                                                                .textPrimary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  Icon(
+                                                    Icons
+                                                        .arrow_forward_ios_rounded,
+                                                    size: 14,
+                                                    color:
+                                                        context
+                                                            .colors
+                                                            .textTertiary,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -3103,6 +3880,10 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
                                             },
                                           ),
                                         ),
+                                      if (_carryOverProps.isNotEmpty) ...[
+                                        const SizedBox(height: 20),
+                                        _carryOverSection(),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -3118,6 +3899,9 @@ class _DynamicFormScreenState extends State<DynamicFormScreen> {
     );
   }
 }
+
+//
+typedef _CarryRow = ({String label, String value});
 
 // ─────────────────────────── COPY PREFILL LOADER ─────────────────────────────────────
 class _CopyPrefillLoader extends StatelessWidget {

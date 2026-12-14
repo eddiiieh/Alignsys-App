@@ -531,6 +531,7 @@ class _DocumentPreviewScreenState extends State<DocumentPreviewScreen>
         controller: _pdfController,
         canShowScrollHead: true,
         canShowScrollStatus: false,
+        canShowPaginationDialog: false,
         enableDoubleTapZooming: true,
         onDocumentLoaded: (details) {
           if (mounted) {
@@ -775,10 +776,13 @@ class _DocumentPreviewScreenState extends State<DocumentPreviewScreen>
                               fontSize: 14,
                               color: c.textTertiary,
                             ),
+                            filled: false,                     // ← the fix
+                            fillColor: Colors.transparent,
                             isDense: true,
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
+                            disabledBorder: InputBorder.none,
                             contentPadding:
                                 const EdgeInsets.symmetric(vertical: 11),
                             prefixIcon: Icon(

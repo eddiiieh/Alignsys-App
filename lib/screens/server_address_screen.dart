@@ -182,7 +182,7 @@ class _ServerAddressScreenState extends State<ServerAddressScreen> {
                                 color: context.colors.textSecondary,
                               ),
                               hintText:
-                                  'https://alignsys.tech or http://192.168.2.100:8003',
+                                  'https://alignsys.tech or http://192.168.2.100',
                               hintStyle: TextStyle(
                                 fontSize: 12.5,
                                 color: context.colors.textTertiary,

@@ -84,10 +84,38 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
     super.dispose();
   }
 
+    bool _resolveCanEdit(Map<String, dynamic> prop) {
+    final up = prop['userPermission'];
+    if (up == null) return true;
+
+    // 1. Handle ClassProps format (Map)
+    if (up is Map) {
+      return up['editPermission'] as bool? ?? true;
+    }
+
+    // 2. Handle ClassTemplateProps format (List of user permissions)
+    if (up is List) {
+      final currentUserId = context.read<MFilesService>().mfilesUserId;
+      for (final item in up) {
+        if (item is Map && item['userid'] == currentUserId) {
+          final perm = item['userPermission'];
+          if (perm is Map) {
+            return perm['editPermission'] as bool? ?? true;
+          }
+        }
+      }
+      // If the user isn't in the list, they don't have explicit permission.
+      // Defaulting to false prevents them from editing fields they shouldn't.
+      return false; 
+    }
+
+    return true; // Fallback
+  }
+
   bool _isReadOnly(Map<String, dynamic> prop) {
-    final id = prop['propId'] as int;
+    final id = (prop['propId'] as num?)?.toInt() ?? 0;
     final isAutomatic = prop['isAutomatic'] as bool? ?? false;
-    final canEdit = prop['userPermission']?['editPermission'] as bool? ?? true;
+    final canEdit = _resolveCanEdit(prop);
     return isAutomatic || _systemPropIds.contains(id) || !canEdit;
   }
 
@@ -170,8 +198,8 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
   // System props and permission-locked fields stay hidden; automatic
   // fields are no longer excluded here, since we want to show them.
   bool _isFullyExcluded(Map<String, dynamic> prop) {
-    final id = prop['propId'] as int;
-    final canEdit = prop['userPermission']?['editPermission'] as bool? ?? true;
+    final id = (prop['propId'] as num?)?.toInt() ?? 0;
+    final canEdit = _resolveCanEdit(prop);
     // Hide most system props, but allow Class through so we can render it read-only
     if (id == _classPropId) return !canEdit;
     return _systemPropIds.contains(id) || !canEdit;
@@ -181,6 +209,13 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
       prop['isAutomatic'] as bool? ?? false;
 
   Future<void> _loadProps() async {
+    if (widget.templateObjectId <= 0) {
+    setState(() {
+      _loading = false;
+      _error = 'This template is missing its object ID — pick it again.';
+    });
+    return;
+  }
     final service = context.read<MFilesService>();
     final vaultGuid = service.selectedVault?.guid ?? '';
     setState(() {
@@ -215,7 +250,8 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
       }
 
       for (final prop in data) {
-        final id = prop['propId'] as int;
+        final id = (prop['propId'] as num?)?.toInt() ?? 0;
+        if (id <= 0) continue; 
         final value = (prop['value'] ?? '').toString();
         final type = prop['propertytype'] as String? ?? '';
         if (_isReadOnly(prop) && id != _classPropId) continue;
@@ -285,7 +321,9 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
         _props = data;
         _loading = false;
       });
-    } catch (e) {
+    } catch (e, st) {
+      debugPrint('❌ _loadProps failed: $e'); // <--- You will now see the exact type error in terminal
+      debugPrint('   stack: $st');
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -381,7 +419,7 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
       final required = prop['isRequired'] as bool? ?? false;
       if (!required) continue;
 
-      final id = prop['propId'] as int;
+      final id = (prop['propId'] as num?)?.toInt() ?? 0;
       final type = prop['propertytype'] as String? ?? '';
       final ctrl = _controllers[id];
       final val = _values[id];
@@ -416,7 +454,7 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
       final propsPayload = <Map<String, dynamic>>[];
 
       for (final prop in _props) {
-        final id = prop['propId'] as int;
+        final id = (prop['propId'] as num?)?.toInt() ?? 0;
         final type = prop['propertytype'] as String? ?? '';
         final isRequired = prop['isRequired'] as bool? ?? false;
 
@@ -715,7 +753,7 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
 
   // Builds a single editable field widget based on the property map. Handles automatic fields, text fields, date pickers, lookups, booleans, etc.
   Widget _buildEditableField(Map<String, dynamic> prop) {
-    final id = prop['propId'] as int;
+    final id = (prop['propId'] as num?)?.toInt() ?? 0;
     final title = prop['title'] as String? ?? 'Field $id';
     final required = prop['isRequired'] as bool? ?? false;
 

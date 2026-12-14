@@ -7,7 +7,7 @@ class ViewObject {
   final int classId;
   final int versionId;
   final String objectTypeName;
-  final String classTypeName;
+  String classTypeName;
   final String displayId;
   final DateTime? createdUtc;
   final DateTime? lastModifiedUtc;

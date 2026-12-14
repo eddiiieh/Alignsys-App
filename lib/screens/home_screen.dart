@@ -3260,26 +3260,50 @@ class _HomeScreenState extends State<HomeScreen>
 
     // ── Resolve objectTypeId from the class ──
     context.read<MFilesService>();
-    final objectTypeId = cls.objectTypeId; // ObjectClass already has this field
 
     if (templates.length == 1) {
-      final t = templates.first;
-      Navigator.push(
+    final t = templates.first;
+
+    // Read every field from the template row itself. The ObjectClass cache
+    // (cls) is only a fallback — if it ever drifts from what GetTemplate
+    // returned, the push would go to the wrong class.
+    final templateObjectId = (t['id'] as num?)?.toInt() ?? 0;
+    final templateClassId =
+        ((t['classID'] ?? t['classId'] ?? t['ClassID'] ?? t['ClassId']) as num?)
+            ?.toInt() ??
+        cls.id;
+    final templateClassTitle =
+        (t['classTypeName'] as String?) ?? cls.displayName;
+    final templateObjectTypeId = cls.objectTypeId;
+
+    if (templateObjectId <= 0) {
+      await showAppInfoDialog(
         context,
-        MaterialPageRoute(
-          builder:
-              (_) => TemplateFormScreen(
-                classId: cls.id,
-                className: cls.displayName,
-                templateObjectId: t['id'] as int,
-                templateTitle: t['title'] as String? ?? 'Template',
-                objectTypeId: objectTypeId, // ← use resolved value
-                linkTarget: linkTarget,
-              ),
-        ),
+        title: 'Invalid Template',
+        message: 'This template row is missing its object ID. '
+                'Please refresh the repository and try again.',
+        icon: Icons.error_outline_rounded,
+        iconColor: Colors.red.shade600,
       );
       return;
     }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder:
+            (_) => TemplateFormScreen(
+              classId: templateClassId,
+              className: templateClassTitle,
+              templateObjectId: templateObjectId,
+              templateTitle: (t['title'] as String?) ?? 'Template',
+              objectTypeId: templateObjectTypeId,
+              linkTarget: linkTarget,
+            ),
+      ),
+    );
+    return;
+  }
     _openTemplateDocumentSheet(cls, templates, linkTarget: linkTarget);
   }
 
@@ -3423,24 +3447,47 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     return InkWell(
-      onTap: () {
-        Navigator.pop(ctx);
-        final objectTypeId = cls.objectTypeId;
-        Navigator.push(
+    onTap: () {
+      // Pop the sheet first, always — otherwise a bad row leaves the
+      // bottom sheet open behind the error dialog.
+      Navigator.pop(ctx);
+
+      final templateObjectId = (t['id'] as num?)?.toInt() ?? 0;
+      if (templateObjectId <= 0) {
+        showAppInfoDialog(
           context,
-          MaterialPageRoute(
-            builder:
-                (_) => TemplateFormScreen(
-                  classId: cls.id,
-                  className: cls.displayName,
-                  templateObjectId: t['id'] as int,
-                  templateTitle: title,
-                  objectTypeId: objectTypeId,
-                  linkTarget: linkTarget,
-                ),
-          ),
+          title: 'Invalid Template',
+          message: 'This template row is missing its object ID. '
+                  'Please refresh the repository and try again.',
+          icon: Icons.error_outline_rounded,
+          iconColor: Colors.red.shade600,
         );
-      },
+        return;
+      }
+
+      final templateClassId =
+          ((t['classID'] ?? t['classId'] ?? t['ClassID'] ?? t['ClassId'])
+                  as num?)
+              ?.toInt() ??
+          cls.id;
+      final templateClassTitle =
+          (t['classTypeName'] as String?) ?? cls.displayName;
+
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder:
+              (_) => TemplateFormScreen(
+                classId: templateClassId,
+                className: templateClassTitle,
+                templateObjectId: templateObjectId,
+                templateTitle: title,
+                objectTypeId: cls.objectTypeId,
+                linkTarget: linkTarget,
+              ),
+        ),
+      );
+    },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
         child: Row(
@@ -3502,8 +3549,36 @@ class _HomeScreenState extends State<HomeScreen>
         'Dec',
       ][m];
 
-  void _showVaultSwitcher(BuildContext context) {
+ void _showVaultSwitcher(BuildContext context) {
     final service = context.read<MFilesService>();
+
+    // Fetch once, up front, so rebuilds of the sheet don't refetch the list.
+    final vaultsFuture = service.getUserVaults();
+
+    // Same switching flow as before, pulled out so the row stays readable.
+    Future<void> switchTo(Vault v) async {
+      setState(() {
+        _switchingVault = true;
+        _switchingVaultName = v.name;
+      });
+      try {
+        await service.saveSelectedVault(v);
+        await service.fetchMFilesUserId();
+        await service.fetchObjectTypes();
+        await service.fetchAllViews();
+        await Future.wait([
+          service.fetchRecentObjects(),
+          service.fetchDeletedObjects(),
+          service.fetchAssignedObjects(),
+          service.fetchReportObjects(),
+        ]);
+      } finally {
+        if (mounted) {
+          setState(() => _switchingVault = false);
+        }
+      }
+    }
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -3514,224 +3589,224 @@ class _HomeScreenState extends State<HomeScreen>
             minChildSize: 0.3,
             maxChildSize: 0.85,
             expand: false,
-            builder: (context, scrollController) {
-              return Container(
-                decoration: BoxDecoration(
-                  color: context.colors.surfaceElevated,
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+            builder: (sheetContext, scrollController) {
+              final c = sheetContext.colors;
+              final tones = _SheetTones.of(sheetContext);
+              final isDark =
+                  Theme.of(sheetContext).brightness == Brightness.dark;
+              final bottomInset = MediaQuery.of(sheetContext).padding.bottom;
+
+              return ClipRRect(
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(24),
                 ),
-                child: Column(
-                  children: [
-                    const SizedBox(height: 10),
-                    Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: context.colors.divider,
-                        borderRadius: BorderRadius.circular(2),
+                child: Container(
+                  color: c.surfaceElevated,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Hairline highlight on the top edge (tonal elevation)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: 1,
+                        child: ColoredBox(color: tones.topEdge),
                       ),
-                    ),
-                    const SizedBox(height: 14),
-                    // Teal header, matching splash branding
-                    Container(
-                      width: double.infinity,
-                      margin: const EdgeInsets.symmetric(horizontal: 20),
-                      padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
-                      decoration: BoxDecoration(
-                        color: AppColors.primary,
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Row(
+                      Column(
                         children: [
+                          const SizedBox(height: 10),
+                          // Handle bar
                           Container(
-                            padding: const EdgeInsets.all(8),
+                            width: 36,
+                            height: 5,
                             decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.15),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: const Icon(
-                              Icons.storage_rounded,
-                              color: Colors.white,
-                              size: 20,
+                              color: tones.handle,
+                              borderRadius: BorderRadius.circular(3),
                             ),
                           ),
-                          const SizedBox(width: 12),
-                          const Expanded(
-                            child: Column(
+                          const SizedBox(height: 16),
+
+                          // ── Blue banner (matches the profile sheet) ──
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.symmetric(horizontal: 16),
+                            padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
+                            decoration: BoxDecoration(
+                              color: AppColors.primary,
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  'Switch Repository',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
+                                Container(
+                                  width: 48,
+                                  height: 48,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.18),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.35,
+                                      ),
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                  child: const Icon(
+                                    Icons.storage_rounded,
                                     color: Colors.white,
+                                    size: 22,
                                   ),
                                 ),
-                                SizedBox(height: 2),
-                                Text(
-                                  'Select a vault to work in',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.white70,
+                                const SizedBox(width: 12),
+                                const Expanded(
+                                  child: Padding(
+                                    padding: EdgeInsets.only(top: 5),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Switch repository',
+                                          style: TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                        SizedBox(height: 2),
+                                        Text(
+                                          'Select a repository to work in',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: Colors.white70,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                _CircleButton(
+                                  tooltip: 'Close',
+                                  onTap: () => Navigator.pop(sheetContext),
+                                  child: const Icon(
+                                    Icons.close_rounded,
+                                    size: 16,
+                                    color: Colors.white,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          IconButton(
-                            icon: const Icon(
-                              Icons.close,
-                              color: Colors.white70,
+
+                          const SizedBox(height: 14),
+
+                          // ── Repository list ──
+                          Expanded(
+                            child: FutureBuilder<List<Vault>>(
+                              future: vaultsFuture,
+                              builder: (ctx, snapshot) {
+                                if (snapshot.connectionState ==
+                                    ConnectionState.waiting) {
+                                  return const Center(
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  );
+                                }
+                                if (snapshot.hasError) {
+                                  return Center(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(24),
+                                      child: Text(
+                                        humanizeError(
+                                          snapshot.error.toString(),
+                                        ),
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: c.dangerText,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+                                final vaults = snapshot.data ?? [];
+                                if (vaults.isEmpty) {
+                                  return Center(
+                                    child: Text(
+                                      'No repositories available',
+                                      style: TextStyle(
+                                        color: c.textSecondary,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  );
+                                }
+
+                                final selectedGuid =
+                                    service.selectedVault?.guid;
+
+                                return ListView(
+                                  controller: scrollController,
+                                  padding: EdgeInsets.fromLTRB(
+                                    16,
+                                    0,
+                                    16,
+                                    bottomInset + 16,
+                                  ),
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(14),
+                                      child: Material(
+                                        color: tones.group,
+                                        child: Column(
+                                          children: [
+                                            for (
+                                              var i = 0;
+                                              i < vaults.length;
+                                              i++
+                                            ) ...[
+                                              if (i > 0)
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                        left: 60,
+                                                      ),
+                                                  child: Divider(
+                                                    height: 1,
+                                                    thickness: 1,
+                                                    color: tones.hairline,
+                                                  ),
+                                                ),
+                                              _buildVaultRow(
+                                                vault: vaults[i],
+                                                isSelected:
+                                                    vaults[i].guid ==
+                                                    selectedGuid,
+                                                isDark: isDark,
+                                                tones: tones,
+                                                colors: c,
+                                                onSelect: () {
+                                                  Navigator.pop(sheetContext);
+                                                  switchTo(vaults[i]);
+                                                },
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
                             ),
-                            onPressed: () => Navigator.pop(context),
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
                           ),
                         ],
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    Expanded(
-                      child: FutureBuilder<List<Vault>>(
-                        future: service.getUserVaults(),
-                        builder: (context, snapshot) {
-                          if (snapshot.connectionState ==
-                              ConnectionState.waiting) {
-                            return const Center(
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            );
-                          }
-                          if (snapshot.hasError) {
-                            return Center(
-                              child: Padding(
-                                padding: const EdgeInsets.all(24),
-                                child: Text(
-                                  humanizeError(snapshot.error.toString()),
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: Colors.red.shade700,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ),
-                            );
-                          }
-                          final vaults = snapshot.data ?? [];
-                          if (vaults.isEmpty) {
-                            return Center(
-                              child: Text(
-                                'No repositories available',
-                                style: TextStyle(
-                                  color: Colors.grey.shade500,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            );
-                          }
-                          final selectedGuid = service.selectedVault?.guid;
-                          return ListView.separated(
-                            controller: scrollController,
-                            padding: const EdgeInsets.symmetric(horizontal: 20),
-                            itemCount: vaults.length,
-                            separatorBuilder:
-                                (_, __) => Divider(
-                                  height: 1,
-                                  color: context.colors.divider,
-                                ),
-                            itemBuilder: (context, index) {
-                              final v = vaults[index];
-                              final isSelected = v.guid == selectedGuid;
-                              return InkWell(
-                                onTap:
-                                    isSelected
-                                        ? null
-                                        : () async {
-                                          Navigator.pop(context);
-                                          setState(() {
-                                            _switchingVault = true;
-                                            _switchingVaultName = v.name;
-                                          });
-                                          try {
-                                            await service.saveSelectedVault(v);
-                                            await service.fetchMFilesUserId();
-                                            await service.fetchObjectTypes();
-                                            await service.fetchAllViews();
-                                            await Future.wait([
-                                              service.fetchRecentObjects(),
-                                              service.fetchDeletedObjects(),
-                                              service.fetchAssignedObjects(),
-                                              service.fetchReportObjects(),
-                                            ]);
-                                          } finally {
-                                            if (mounted) {
-                                              setState(
-                                                () => _switchingVault = false,
-                                              );
-                                            }
-                                          }
-                                        },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 13,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 8,
-                                        height: 8,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color:
-                                              isSelected
-                                                  ? AppColors.primary
-                                                  : context.colors.textTertiary,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 14),
-                                      Expanded(
-                                        child: Text(
-                                          v.name,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 14.5,
-                                            fontWeight:
-                                                isSelected
-                                                    ? FontWeight.w700
-                                                    : FontWeight.w400,
-                                            color:
-                                                isSelected
-                                                    ? AppColors.primary
-                                                    : context
-                                                        .colors
-                                                        .textPrimary,
-                                          ),
-                                        ),
-                                      ),
-                                      if (isSelected)
-                                        const Icon(
-                                          Icons.check_rounded,
-                                          size: 18,
-                                          color: AppColors.primary,
-                                        )
-                                      else
-                                        Icon(
-                                          Icons.chevron_right_rounded,
-                                          size: 18,
-                                          color: context.colors.textTertiary,
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
+                    ],
+                  ),
                 ),
               );
             },
@@ -3739,344 +3814,313 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  /// One repository row. The active vault is not tappable (same as before).
+  /// NOTE: if your colors extension type isn't named AppColorScheme, change the
+  /// `colors` parameter type below to match what `context.colors` returns.
+  Widget _buildVaultRow({
+    required Vault vault,
+    required bool isSelected,
+    required bool isDark,
+    required _SheetTones tones,
+    required AppColorsExtension colors,
+    required VoidCallback onSelect,
+  }) {
+    if (isSelected) {
+      return _SheetRow(
+        icon: Icons.storage_rounded,
+        iconColor: tones.vaultIcon,
+        tileColor:
+            isDark
+                ? AppColors.primary.withValues(alpha: 0.35)
+                : colors.brandTint,
+        title: vault.name,
+        titleColor: colors.textPrimary,
+        titleWeight: FontWeight.w600,
+        trailing: const _ActivePill(),
+      );
+    }
+    return _SheetRow(
+      icon: Icons.storage_rounded,
+      iconColor: colors.textSecondary,
+      tileColor: tones.tile,
+      title: vault.name,
+      titleColor: colors.textPrimary,
+      trailing: Icon(
+        Icons.chevron_right_rounded,
+        size: 20,
+        color: colors.textTertiary,
+      ),
+      onTap: onSelect,
+    );
+  }
+
   // ── Profile menu ──────────────────────────────────────────────────────────
   void _showProfileMenu(BuildContext context) {
     final service = context.read<MFilesService>();
+
+    final email = service.userEmail?.trim();
+    final hasEmail = email != null && email.isNotEmpty;
+    final initial = hasEmail ? email.substring(0, 1).toUpperCase() : '?';
+    final host = Uri.tryParse(service.baseUrl)?.host ?? service.baseUrl;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder:
-          (_) => Container(
-            decoration: BoxDecoration(
-              color: context.colors.surfaceElevated,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-            ),
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
-            child: SafeArea(
-              top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Handle bar
-                  Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: context.colors.divider,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
+      builder: (sheetContext) {
+        final c = sheetContext.colors;
+        final tones = _SheetTones.of(sheetContext);
+        final isDark = Theme.of(sheetContext).brightness == Brightness.dark;
 
-                  // ── User header ──────────────────────────────────────────────
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
+        return ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          child: Container(
+            color: c.surfaceElevated,
+            child: Stack(
+              children: [
+                // Hairline highlight on the top edge (tonal elevation)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 1,
+                  child: ColoredBox(color: tones.topEdge),
+                ),
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
+                        // Handle bar
                         Container(
-                          padding: const EdgeInsets.all(8),
+                          width: 36,
+                          height: 5,
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.15),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: const Icon(
-                            Icons.person_rounded,
-                            color: Colors.white,
-                            size: 20,
+                            color: tones.handle,
+                            borderRadius: BorderRadius.circular(3),
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
+                        const SizedBox(height: 16),
+
+                        // ── Blue banner: avatar + identity + controls ──
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text(
-                                "You're logged in as",
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
+                              // 4px nudge so the 48pt avatar centres against
+                              // the taller text column
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: _ProfileAvatar(initial: initial),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      "You're logged in as",
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: Colors.white70,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      hasEmail ? email : 'No email on file',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.language_rounded,
+                                          size: 12,
+                                          color: Colors.white60,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            host,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              color: Colors.white60,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+
+                              // Theme toggle (sun / moon)
+                              Consumer<ThemeService>(
+                                builder: (ctx, themeService, _) {
+                                  final dark =
+                                      Theme.of(ctx).brightness ==
+                                      Brightness.dark;
+                                  return _CircleButton(
+                                    tooltip:
+                                        dark
+                                            ? 'Switch to light mode'
+                                            : 'Switch to dark mode',
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      themeService.toggle(ctx);
+                                    },
+                                    child: AnimatedSwitcher(
+                                      duration: const Duration(
+                                        milliseconds: 220,
+                                      ),
+                                      switchInCurve: Curves.easeOutCubic,
+                                      switchOutCurve: Curves.easeInCubic,
+                                      transitionBuilder:
+                                          (child, anim) => RotationTransition(
+                                            turns: Tween<double>(
+                                              begin: 0.75,
+                                              end: 1.0,
+                                            ).animate(anim),
+                                            child: FadeTransition(
+                                              opacity: anim,
+                                              child: child,
+                                            ),
+                                          ),
+                                      child: Icon(
+                                        dark
+                                            ? Icons.light_mode_rounded
+                                            : Icons.dark_mode_rounded,
+                                        key: ValueKey(dark),
+                                        size: 16,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                              const SizedBox(width: 6),
+
+                              // Close
+                              _CircleButton(
+                                tooltip: 'Close',
+                                onTap: () => Navigator.pop(sheetContext),
+                                child: const Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
                                   color: Colors.white,
                                 ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                service.userEmail ?? 'No email on file',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.white70,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                Uri.tryParse(service.baseUrl)?.host ??
-                                    service.baseUrl,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.white60,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
                               ),
                             ],
                           ),
                         ),
 
-                        // ── Dark mode toggle — sun/moon ──
-                        Consumer<ThemeService>(
-                          builder: (context, themeService, _) {
-                            final isDark =
-                                Theme.of(context).brightness == Brightness.dark;
-                            return IconButton(
-                              tooltip:
-                                  isDark
-                                      ? 'Switch to light mode'
-                                      : 'Switch to dark mode',
-                              icon: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 220),
-                                switchInCurve: Curves.easeOutCubic,
-                                switchOutCurve: Curves.easeInCubic,
-                                transitionBuilder:
-                                    (child, anim) => RotationTransition(
-                                      turns: Tween<double>(
-                                        begin: 0.75,
-                                        end: 1.0,
-                                      ).animate(anim),
-                                      child: FadeTransition(
-                                        opacity: anim,
-                                        child: child,
-                                      ),
-                                    ),
-                                child: Icon(
-                                  isDark
-                                      ? Icons.light_mode_rounded
-                                      : Icons.dark_mode_rounded,
-                                  key: ValueKey(isDark),
-                                  color: Colors.white70,
-                                  size: 20,
+                        const SizedBox(height: 14),
+
+                        // ── Grouped list: active vault + switch repository ──
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: Material(
+                            color: tones.group,
+                            child: Column(
+                              children: [
+                                _SheetRow(
+                                  icon: Icons.storage_rounded,
+                                  iconColor: tones.vaultIcon,
+                                  // Brand-tinted tile ties the row to the banner
+                                  tileColor:
+                                      isDark
+                                          ? AppColors.primary.withValues(
+                                            alpha: 0.35,
+                                          )
+                                          : c.brandTint,
+                                  title:
+                                      service.selectedVault?.name ??
+                                      'No vault selected',
+                                  titleColor: c.textPrimary,
+                                  titleWeight: FontWeight.w600,
+                                  trailing: const _ActivePill(),
                                 ),
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 60),
+                                  child: Divider(
+                                    height: 1,
+                                    thickness: 1,
+                                    color: tones.hairline,
+                                  ),
+                                ),
+                                _SheetRow(
+                                  icon: Icons.swap_horiz_rounded,
+                                  iconColor: c.textSecondary,
+                                  tileColor: tones.tile,
+                                  title: 'Switch repository',
+                                  titleColor: c.textPrimary,
+                                  trailing: Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 20,
+                                    color: c.textTertiary,
+                                  ),
+                                  onTap: () {
+                                    Navigator.pop(sheetContext);
+                                    _showVaultSwitcher(context);
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+
+                        const SizedBox(height: 12),
+
+                        // ── Log out: separate, quiet destructive block ──
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: Material(
+                            color: c.dangerSurface,
+                            child: _SheetRow(
+                              icon: Icons.logout_rounded,
+                              iconColor: c.dangerText,
+                              tileColor: c.dangerText.withValues(alpha: 0.16),
+                              title: 'Log out',
+                              titleColor: c.dangerText,
+                              trailing: Icon(
+                                Icons.chevron_right_rounded,
+                                size: 20,
+                                color: c.dangerText.withValues(alpha: 0.5),
                               ),
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                              onPressed: () {
+                              onTap: () {
                                 HapticFeedback.selectionClick();
-                                themeService.toggle(context);
+                                Navigator.pop(sheetContext);
+                                _handleLogout(context);
                               },
-                            );
-                          },
-                        ),
-                        const SizedBox(width: 8),
-
-                        // Close
-                        IconButton(
-                          icon: const Icon(Icons.close, color: Colors.white70),
-                          onPressed: () => Navigator.pop(context),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 20),
-                  Divider(height: 1, color: Colors.grey.shade100),
-                  const SizedBox(height: 12),
-
-                  // ── Active vault display ───────────────────────────────────
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: context.colors.brandTint,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 34,
-                          height: 34,
-                          decoration: BoxDecoration(
-                            color: context.colors.brandTint,
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Center(
-                            child: Icon(
-                              Icons.storage_rounded,
-                              size: 16,
-                              color: AppColors.primary,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            service.selectedVault?.name ?? 'No vault selected',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.primary,
-                            ),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: context.colors.brandTintStrong,
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: const Text(
-                            'Active',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.primary,
                             ),
                           ),
                         ),
                       ],
                     ),
                   ),
-
-                  const SizedBox(height: 8),
-
-                  // ── Switch repository shortcut ───────────────────────────────
-                  Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () {
-                        Navigator.pop(context);
-                        _showVaultSwitcher(context);
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: context.colors.surfaceSunken,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: context.colors.surfaceElevated,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Center(
-                                child: Icon(
-                                  Icons.swap_horiz_rounded,
-                                  size: 16,
-                                  color: context.colors.textSecondary,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                'Switch repository',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: context.colors.textPrimary,
-                                ),
-                              ),
-                            ),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 18,
-                              color: context.colors.textTertiary,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 16),
-                  Divider(height: 1, color: context.colors.divider),
-                  const SizedBox(height: 8),
-
-                  // ── Log out ──────────────────────────────────────────────────
-                  Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        Navigator.pop(context);
-                        _handleLogout(context);
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: context.colors.dangerSurface,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: context.colors.dangerBorder,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Center(
-                                child: Icon(
-                                  Icons.logout_rounded,
-                                  size: 16,
-                                  color: context.colors.dangerText,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                'Log out',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: context.colors.dangerText,
-                                ),
-                              ),
-                            ),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 18,
-                              color: context.colors.dangerText.withOpacity(0.5),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 4),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
+        );
+      },
     );
   }
 
@@ -4205,4 +4249,224 @@ class _CreateEntry {
     : isTemplate = false,
       isScan = false,
       objectType = type;
+}
+
+/// Mode-aware tones for the sheet. Dark mode uses white washes (tonal
+/// elevation); light mode falls back to your existing tokens / black washes.
+class _SheetTones {
+  final Color group;
+  final Color tile;
+  final Color control;
+  final Color hairline;
+  final Color handle;
+  final Color topEdge;
+  final Color vaultIcon;
+  final Color success;
+
+  const _SheetTones({
+    required this.group,
+    required this.tile,
+    required this.control,
+    required this.hairline,
+    required this.handle,
+    required this.topEdge,
+    required this.vaultIcon,
+    required this.success,
+  });
+
+  factory _SheetTones.of(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final c = context.colors;
+    return isDark
+        ? _SheetTones(
+          group: Colors.white.withValues(alpha: 0.05),
+          tile: Colors.white.withValues(alpha: 0.07),
+          control: Colors.white.withValues(alpha: 0.08),
+          hairline: Colors.white.withValues(alpha: 0.07),
+          handle: Colors.white.withValues(alpha: 0.25),
+          topEdge: Colors.white.withValues(alpha: 0.08),
+          vaultIcon: const Color(0xFF8FA8F8),
+          success: const Color(0xFF5FD38D),
+        )
+        : _SheetTones(
+          group: c.surfaceSunken,
+          tile: c.surfaceElevated,
+          control: Colors.black.withValues(alpha: 0.06),
+          hairline: Colors.black.withValues(alpha: 0.07),
+          handle: Colors.black.withValues(alpha: 0.15),
+          topEdge: Colors.black.withValues(alpha: 0.05),
+          vaultIcon: AppColors.primary,
+          success: const Color(0xFF1E8E4A),
+        );
+  }
+}
+
+/// 72pt gradient avatar with a soft ring and a subtle open animation.
+class _ProfileAvatar extends StatelessWidget {
+  final String initial;
+  const _ProfileAvatar({required this.initial});
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 380),
+      curve: Curves.easeOutCubic,
+      builder:
+          (_, t, child) => Opacity(
+            opacity: t.clamp(0.0, 1.0),
+            child: Transform.scale(scale: 0.85 + 0.15 * t, child: child),
+          ),
+      child: Container(
+        width: 48,
+        height: 48,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.white.withValues(alpha: 0.18),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.35),
+            width: 1.5,
+          ),
+        ),
+        child: Text(
+          initial,
+          style: const TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+            height: 1.0,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Small translucent 32pt circle button for the sheet corners.
+class _CircleButton extends StatelessWidget {
+  final String tooltip;
+  final VoidCallback onTap;
+  final Widget child;
+
+  const _CircleButton({
+    required this.tooltip,
+    required this.onTap,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.white.withValues(alpha: 0.16),
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 30,
+            height: 30,
+            child: Center(child: child),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Green "Active" status pill (check + label).
+class _ActivePill extends StatelessWidget {
+  const _ActivePill();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = _SheetTones.of(context).success;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.check_rounded, size: 13, color: color),
+          const SizedBox(width: 4),
+          Text(
+            'Active',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One row inside a grouped block: icon tile, title, trailing widget.
+/// Must sit under a Material (the group provides it) so the ripple renders.
+class _SheetRow extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final Color tileColor;
+  final String title;
+  final Color titleColor;
+  final FontWeight titleWeight;
+  final Widget trailing;
+  final VoidCallback? onTap;
+
+  const _SheetRow({
+    required this.icon,
+    required this.iconColor,
+    required this.tileColor,
+    required this.title,
+    required this.titleColor,
+    required this.trailing,
+    this.titleWeight = FontWeight.w500,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: tileColor,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, size: 18, color: iconColor),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: titleWeight,
+                  color: titleColor,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            trailing,
+          ],
+        ),
+      ),
+    );
+  }
 }
